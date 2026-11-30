@@ -206,6 +206,19 @@ async def save_preview(pool: AsyncConnectionPool, link_id: int, preview, status:
         )
 
 
+async def prune_expired(pool: AsyncConnectionPool, retention_days: int) -> dict:
+    """Drop mentions older than the retention window, then links nothing cites any more."""
+    if retention_days <= 0:
+        return {"mentions": 0, "links": 0}
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "DELETE FROM linkflux.mentions WHERE published_at < now() - make_interval(days => %s)",
+            (retention_days,),
+        )
+        mentions = cur.rowcount
+    return {"mentions": mentions, "links": await prune_orphans(pool)}
+
+
 async def prune_orphans(pool: AsyncConnectionPool) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(

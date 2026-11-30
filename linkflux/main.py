@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 
 from . import db
 from .config import Settings
-from .ingest import ingest_entries, sweep_forever
+from .ingest import ingest_entries, prune_forever, sweep_forever
 from .miniflux import MinifluxClient, verify_signature
 from .previews import enrich_forever
 
@@ -34,13 +34,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.info("sweeping %s every %s min", settings.miniflux_url, settings.sweep_interval_minutes)
         else:
             log.warning("MINIFLUX_URL/MINIFLUX_API_KEY not set: webhook-only mode, no backfill or sweep")
+        pruner = asyncio.create_task(prune_forever(app.state.pool, settings)) if settings.retention_days > 0 else None
         enricher = asyncio.create_task(enrich_forever(app.state.pool, settings)) if settings.fetch_previews else None
         if not settings.webhook_secret:
             log.warning("WEBHOOK_SECRET not set: /webhook is disabled")
         try:
             yield
         finally:
-            for task in (sweeper, enricher):
+            for task in (sweeper, enricher, pruner):
                 if task:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
@@ -125,6 +126,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/stats")
     async def api_stats(request: Request):
-        return await db.stats(request.app.state.pool)
+        return {**await db.stats(request.app.state.pool), "retention_days": settings.retention_days}
 
     return app

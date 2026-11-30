@@ -31,6 +31,7 @@ async def _run_sweep(reset: bool) -> dict:
         result = await sweep(pool, client, settings)
         if reset:
             result["pruned_links"] = await db.prune_orphans(pool)
+        result["expired"] = await db.prune_expired(pool, settings.retention_days)
         return result
     finally:
         await client.aclose()

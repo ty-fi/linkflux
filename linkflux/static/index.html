@@ -168,6 +168,13 @@ async function loadFolders() {
 }
 
 fetch("api/stats").then((r) => r.json()).then((s) => {
+  // Only offer windows the database actually keeps.
+  const keep = s.retention_days || 0;
+  if (keep > 0) for (const opt of [...form.days.options]) {
+    const v = Number(opt.value);
+    if (v === 0) opt.textContent = `All (${keep} days)`;
+    else if (v > keep) opt.remove();
+  }
   document.getElementById("stats").textContent =
     `${s.links.toLocaleString()} links · ${s.feeds} feeds · ${s.entries.toLocaleString()} entries`;
 });

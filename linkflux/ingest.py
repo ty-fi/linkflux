@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from psycopg_pool import AsyncConnectionPool
 
@@ -47,6 +47,9 @@ async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dic
         own = entry_url_link(entry_url, entry.get("title"), {site_host}, settings.blocked_domains)
         if own is not None and own.url not in {link.url for link in links}:
             links.insert(0, own)
+    published_at = _parse_time(entry.get("published_at") or entry.get("created_at"))
+    if settings.retention_days > 0 and published_at < datetime.now(timezone.utc) - timedelta(days=settings.retention_days):
+        links = []  # older than the retention window: store nothing (and clear anything stored before)
     if feed.get("id") and feed.get("category"):
         await db.upsert_feeds(pool, [feed])
     await db.replace_entry_links(
@@ -56,7 +59,7 @@ async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dic
         feed_title=feed.get("title") or "",
         entry_title=entry.get("title") or "",
         entry_url=entry_url,
-        published_at=_parse_time(entry.get("published_at") or entry.get("created_at")),
+        published_at=published_at,
         links=links,
     )
     return len(links)
@@ -90,6 +93,20 @@ async def sweep(pool: AsyncConnectionPool, client: MinifluxClient, settings: Set
     result = {"entries": entries_seen, "links": links_stored, "cursor": cursor}
     log.info("sweep complete: %s", result)
     return result
+
+
+async def prune_forever(pool: AsyncConnectionPool, settings: Settings) -> None:
+    """Enforce RETENTION_DAYS hourly (and once at startup)."""
+    while True:
+        try:
+            result = await db.prune_expired(pool, settings.retention_days)
+            if result["mentions"] or result["links"]:
+                log.info("pruned past %s-day retention: %s", settings.retention_days, result)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("prune failed")
+        await asyncio.sleep(3600)
 
 
 async def sweep_forever(pool: AsyncConnectionPool, client: MinifluxClient, settings: Settings, lock: asyncio.Lock) -> None:

@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import psycopg
@@ -21,7 +22,12 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="TEST_DATABASE_URL not 
 SECRET = "s3cret"
 
 
-def entry(eid, feed_id, content, url="https://blog-a.example/post", published="2026-11-29T12:00:00Z"):
+def days_ago(n):
+    return (datetime.now(timezone.utc) - timedelta(days=n)).isoformat()
+
+
+def entry(eid, feed_id, content, url="https://blog-a.example/post", published=None):
+    published = published or days_ago(1)
     return {"id": eid, "feed_id": feed_id, "title": f"Entry {eid}", "url": url,
             "content": content, "published_at": published}
 
@@ -170,6 +176,25 @@ async def test_enricher_stores_previews_most_cited_first(pool, settings):
     assert [r["url"] for r in await db.top_links(pool, days=0, q="OK Page")] == ["https://ok.example/"]
 
 
+async def test_retention_skips_and_prunes_old_links(pool, settings):
+    await ingest_entry(pool, settings, entry(1, 1, '<a href="https://old.example/">old</a>', published=days_ago(45)), FEED_A)
+    assert await db.top_links(pool, days=0) == []  # never stored: older than 30 days
+
+    # A link cited 20 days ago and 2 days ago keeps its recent mention once the window moves past the old one.
+    await ingest_entry(pool, settings, entry(2, 1, '<a href="https://both.example/">both</a>', published=days_ago(20)), FEED_A)
+    await ingest_entry(pool, settings, entry(3, 2, '<a href="https://both.example/">both</a>', url="https://blog-b.example/p", published=days_ago(2)), FEED_B)
+    await ingest_entry(pool, settings, entry(4, 1, '<a href="https://gone.example/">gone</a>', published=days_ago(20)), FEED_A)
+    assert await db.prune_expired(pool, 30) == {"mentions": 0, "links": 0}
+    assert await db.prune_expired(pool, 10) == {"mentions": 2, "links": 1}
+    rows = await db.top_links(pool, days=0)
+    assert [(r["url"], r["feeds"]) for r in rows] == [("https://both.example/", 1)]
+    assert await db.prune_expired(pool, 0) == {"mentions": 0, "links": 0}  # 0 = keep forever
+
+    keep_all = Settings(database_url=DATABASE_URL, retention_days=0)
+    await ingest_entry(pool, keep_all, entry(5, 1, '<a href="https://ancient.example/">a</a>', published=days_ago(400)), FEED_A)
+    assert "https://ancient.example/" in {r["url"] for r in await db.top_links(pool, days=0)}
+
+
 def test_webhook_and_api(settings):
     payload = {
         "event_type": "new_entries",
@@ -196,6 +221,7 @@ def test_webhook_and_api(settings):
         assert client.get("/api/links/999999").status_code == 404
         assert client.get("/api/domains", params={"days": 0}).json()[0]["domain"] == "news.example"
         assert client.get("/api/categories").json() == []
+        assert client.get("/api/stats").json()["retention_days"] == 30
         assert "linkflux" in client.get("/").text
 
 
