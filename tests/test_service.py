@@ -98,7 +98,8 @@ async def test_sweep_pages_through_api_and_advances_cursor(pool, settings):
         assert request.headers["X-Auth-Token"] == "key"
         if request.url.path == "/v1/feeds":
             return httpx.Response(200, json=[{**FEED_A, "category": {"id": 5, "title": "Blogs"}}])
-        after = int(request.url.params["after_entry_id"])
+        after = int(request.url.params.get("after_entry_id", 0))
+        assert int(request.url.params["published_after"]) > 0  # backfill only asks for the retention window
         limit = int(request.url.params["limit"])
         calls.append(after)
         page = [e for e in entries if e["id"] > after][:limit]

@@ -25,17 +25,20 @@ class MinifluxClient:
             transport=transport,
         )
 
-    async def entries_after(self, after_entry_id: int, limit: int = 100) -> list[dict]:
-        """Entries (any status) with id > after_entry_id, oldest first."""
-        resp = await self._client.get(
-            "/v1/entries",
-            params={
-                "after_entry_id": after_entry_id,
-                "order": "id",
-                "direction": "asc",
-                "limit": limit,
-            },
-        )
+    async def entries_after(
+        self, after_entry_id: int, limit: int = 100, published_after: int | None = None
+    ) -> list[dict]:
+        """Entries (any status) with id > after_entry_id, oldest first.
+
+        ``published_after`` (unix seconds) makes Miniflux skip older posts server-side, so a backfill
+        over years of history only transfers what's inside the retention window.
+        """
+        params = {"order": "id", "direction": "asc", "limit": limit}
+        if after_entry_id > 0:  # Miniflux rejects after_entry_id=0 on some endpoints
+            params["after_entry_id"] = after_entry_id
+        if published_after:
+            params["published_after"] = published_after
+        resp = await self._client.get("/v1/entries", params=params)
         resp.raise_for_status()
         return resp.json().get("entries") or []
 

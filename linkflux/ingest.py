@@ -107,7 +107,11 @@ async def sweep(pool: AsyncConnectionPool, client: MinifluxClient, settings: Set
     cursor = int(await db.get_state(pool, CURSOR_KEY, "0") or 0)
     entries_seen = links_stored = 0
     while True:
-        entries = await client.entries_after(cursor, settings.sweep_batch_size)
+        published_after = (
+            int((datetime.now(timezone.utc) - timedelta(days=settings.retention_days)).timestamp())
+            if settings.retention_days > 0 else None
+        )
+        entries = await client.entries_after(cursor, settings.sweep_batch_size, published_after)
         if not entries:
             break
         links_stored += await ingest_entries(pool, settings, [(e, e.get("feed")) for e in entries])
