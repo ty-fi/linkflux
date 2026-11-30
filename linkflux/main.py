@@ -14,6 +14,7 @@ from . import db
 from .config import Settings
 from .ingest import ingest_entries, sweep_forever
 from .miniflux import MinifluxClient, verify_signature
+from .previews import enrich_forever
 
 log = logging.getLogger("linkflux")
 
@@ -33,14 +34,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.info("sweeping %s every %s min", settings.miniflux_url, settings.sweep_interval_minutes)
         else:
             log.warning("MINIFLUX_URL/MINIFLUX_API_KEY not set: webhook-only mode, no backfill or sweep")
+        enricher = asyncio.create_task(enrich_forever(app.state.pool, settings)) if settings.fetch_previews else None
         if not settings.webhook_secret:
             log.warning("WEBHOOK_SECRET not set: /webhook is disabled")
         try:
             yield
         finally:
-            if sweeper:
-                sweeper.cancel()
-                await asyncio.gather(sweeper, return_exceptions=True)
+            for task in (sweeper, enricher):
+                if task:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             if client:
                 await client.aclose()
             await app.state.pool.close()
@@ -96,12 +99,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str | None = Query(None, description="Full-text search over anchor text, context, entry title, URL"),
         domain: str | None = None,
         feed_id: int | None = None,
+        category_id: int | None = Query(None, description="Miniflux category (folder) id"),
         limit: int = Query(50, ge=1, le=500),
         offset: int = Query(0, ge=0),
     ):
         return await db.top_links(
             request.app.state.pool, days=days, min_feeds=min_feeds, q=q, domain=domain,
-            feed_id=feed_id, limit=limit, offset=offset,
+            feed_id=feed_id, category_id=category_id, limit=limit, offset=offset,
         )
 
     @app.get("/api/links/{link_id}")
@@ -114,6 +118,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/domains")
     async def api_domains(request: Request, days: int = Query(7, ge=0, le=3650), limit: int = Query(50, ge=1, le=500)):
         return await db.top_domains(request.app.state.pool, days=days, limit=limit)
+
+    @app.get("/api/categories")
+    async def api_categories(request: Request):
+        return await db.categories(request.app.state.pool)
 
     @app.get("/api/stats")
     async def api_stats(request: Request):

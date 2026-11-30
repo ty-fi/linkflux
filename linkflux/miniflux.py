@@ -39,5 +39,11 @@ class MinifluxClient:
         resp.raise_for_status()
         return resp.json().get("entries") or []
 
+    async def feeds(self) -> list[dict]:
+        """All feeds, each with its category (folder)."""
+        resp = await self._client.get("/v1/feeds")
+        resp.raise_for_status()
+        return resp.json() or []
+
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -44,6 +44,25 @@ CREATE INDEX IF NOT EXISTS mentions_entry_idx ON linkflux.mentions (entry_id);
 CREATE INDEX IF NOT EXISTS mentions_published_idx ON linkflux.mentions (published_at);
 CREATE INDEX IF NOT EXISTS mentions_search_idx ON linkflux.mentions USING gin (search);
 
+-- Link previews (OpenGraph), filled in by the preview fetcher.
+ALTER TABLE linkflux.links ADD COLUMN IF NOT EXISTS preview_title text;
+ALTER TABLE linkflux.links ADD COLUMN IF NOT EXISTS preview_description text;
+ALTER TABLE linkflux.links ADD COLUMN IF NOT EXISTS preview_image text;
+ALTER TABLE linkflux.links ADD COLUMN IF NOT EXISTS preview_site text;
+ALTER TABLE linkflux.links ADD COLUMN IF NOT EXISTS preview_status text;
+ALTER TABLE linkflux.links ADD COLUMN IF NOT EXISTS preview_fetched_at timestamptz;
+CREATE INDEX IF NOT EXISTS links_preview_pending_idx ON linkflux.links (id) WHERE preview_fetched_at IS NULL;
+
+-- Current feed -> folder (Miniflux "category") mapping, refreshed every sweep.
+CREATE TABLE IF NOT EXISTS linkflux.feeds (
+    id              bigint PRIMARY KEY,
+    title           text NOT NULL DEFAULT '',
+    site_url        text NOT NULL DEFAULT '',
+    category_id     bigint,
+    category_title  text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS feeds_category_idx ON linkflux.feeds (category_id);
+
 CREATE TABLE IF NOT EXISTS linkflux.state (
     key    text PRIMARY KEY,
     value  text NOT NULL
@@ -116,6 +135,77 @@ async def replace_entry_links(
                 )
 
 
+async def upsert_feeds(pool: AsyncConnectionPool, feeds: list[dict]) -> None:
+    """Record each feed's current folder. Accepts Miniflux feed objects (API or webhook)."""
+    rows = []
+    for feed in feeds:
+        if not feed or not feed.get("id"):
+            continue
+        category = feed.get("category") or {}
+        rows.append((int(feed["id"]), feed.get("title") or "", feed.get("site_url") or "",
+                     category.get("id"), category.get("title") or ""))
+    if not rows:
+        return
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.executemany(
+                "INSERT INTO linkflux.feeds (id, title, site_url, category_id, category_title) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+                "title = EXCLUDED.title, site_url = EXCLUDED.site_url, "
+                "category_id = COALESCE(EXCLUDED.category_id, feeds.category_id), "
+                "category_title = CASE WHEN EXCLUDED.category_id IS NULL THEN feeds.category_title "
+                "ELSE EXCLUDED.category_title END",
+                rows,
+            )
+
+
+async def categories(pool: AsyncConnectionPool) -> list[dict]:
+    async with pool.connection() as conn:
+        cur = conn.cursor(row_factory=dict_row)
+        await cur.execute(
+            "SELECT category_id AS id, max(category_title) AS title, count(*) AS feeds "
+            "FROM linkflux.feeds WHERE category_id IS NOT NULL "
+            "GROUP BY category_id ORDER BY lower(max(category_title))"
+        )
+        return await cur.fetchall()
+
+
+async def links_needing_preview(pool: AsyncConnectionPool, limit: int) -> list[dict]:
+    """Links without a preview yet, most-cited (by distinct feeds, last 30 days) first."""
+    async with pool.connection() as conn:
+        cur = conn.cursor(row_factory=dict_row)
+        await cur.execute(
+            """
+            SELECT l.id, l.url
+            FROM linkflux.links l
+            JOIN linkflux.mentions m ON m.link_id = l.id
+            WHERE l.preview_fetched_at IS NULL
+            GROUP BY l.id
+            ORDER BY count(DISTINCT m.feed_id) FILTER (WHERE m.published_at >= now() - interval '30 days') DESC,
+                     max(m.published_at) DESC
+            LIMIT %s
+            """,
+            (limit,),
+        )
+        return await cur.fetchall()
+
+
+async def save_preview(pool: AsyncConnectionPool, link_id: int, preview, status: str) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE linkflux.links SET preview_title = %s, preview_description = %s, preview_image = %s, "
+            "preview_site = %s, preview_status = %s, preview_fetched_at = now() WHERE id = %s",
+            (
+                (preview.title or None) if preview else None,
+                (preview.description or None) if preview else None,
+                (preview.image or None) if preview else None,
+                (preview.site_name or None) if preview else None,
+                status[:200],
+                link_id,
+            ),
+        )
+
+
 async def prune_orphans(pool: AsyncConnectionPool) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(
@@ -133,28 +223,33 @@ async def top_links(
     q: str | None = None,
     domain: str | None = None,
     feed_id: int | None = None,
+    category_id: int | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict]:
     """Links ranked by how many distinct feeds cited them in the window (days=0 means all time)."""
     sql = """
         SELECT l.id, l.url, l.domain, l.first_seen,
+               l.preview_title, l.preview_description, l.preview_image, l.preview_site,
                count(DISTINCT m.feed_id)  AS feeds,
                count(*)                   AS mentions,
                max(m.published_at)        AS last_seen,
                mode() WITHIN GROUP (ORDER BY m.anchor_text)
                    FILTER (WHERE length(m.anchor_text) > 3
                            AND lower(m.anchor_text) <> ALL (%(generic)s)
-                           AND m.anchor_text NOT LIKE 'http%%') AS title,
+                           AND m.anchor_text NOT LIKE 'http%%') AS anchor_title,
                array_agg(DISTINCT m.feed_title) AS feed_titles
         FROM linkflux.mentions m
         JOIN linkflux.links l ON l.id = m.link_id
         WHERE (%(days)s = 0 OR m.published_at >= now() - make_interval(days => %(days)s))
           AND (%(domain)s::text IS NULL OR l.domain = %(domain)s OR l.domain LIKE '%%.' || %(domain)s)
           AND (%(feed_id)s::bigint IS NULL OR m.feed_id = %(feed_id)s)
+          AND (%(category_id)s::bigint IS NULL
+               OR m.feed_id IN (SELECT id FROM linkflux.feeds WHERE category_id = %(category_id)s))
           AND (%(q)s::text IS NULL
                OR m.search @@ websearch_to_tsquery('english', %(q)s)
-               OR l.url ILIKE '%%' || %(q)s || '%%')
+               OR l.url ILIKE '%%' || %(q)s || '%%'
+               OR l.preview_title ILIKE '%%' || %(q)s || '%%')
         GROUP BY l.id
         HAVING count(DISTINCT m.feed_id) >= %(min_feeds)s
         ORDER BY feeds DESC, mentions DESC, last_seen DESC, l.id DESC
@@ -162,18 +257,22 @@ async def top_links(
     """
     params = {
         "days": days, "min_feeds": min_feeds, "q": q or None, "domain": (domain or "").lower() or None,
-        "feed_id": feed_id, "limit": limit, "offset": offset, "generic": list(GENERIC_ANCHORS),
+        "feed_id": feed_id, "category_id": category_id, "limit": limit, "offset": offset, "generic": list(GENERIC_ANCHORS),
     }
     async with pool.connection() as conn:
         cur = conn.cursor(row_factory=dict_row)
         await cur.execute(sql, params)
-        return await cur.fetchall()
+        rows = await cur.fetchall()
+    for row in rows:  # the page's own title beats anchor text like "download it"
+        row["title"] = row["preview_title"] or row["anchor_title"]
+    return rows
 
 
 async def link_detail(pool: AsyncConnectionPool, link_id: int) -> dict | None:
     async with pool.connection() as conn:
         cur = conn.cursor(row_factory=dict_row)
-        await cur.execute("SELECT id, url, domain, first_seen FROM linkflux.links WHERE id = %s", (link_id,))
+        await cur.execute("SELECT id, url, domain, first_seen, preview_title, preview_description, preview_image, "
+                          "preview_site, preview_status FROM linkflux.links WHERE id = %s", (link_id,))
         link = await cur.fetchone()
         if link is None:
             return None

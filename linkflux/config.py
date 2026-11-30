@@ -36,6 +36,9 @@ class Settings:
     sweep_batch_size: int = 100
     exclude_self_links: bool = True
     include_entry_url: bool = True
+    fetch_previews: bool = True
+    preview_batch_size: int = 50
+    preview_concurrency: int = 4
     blocked_domains: tuple[str, ...] = field(default_factory=tuple)
     cors_origins: tuple[str, ...] = field(default_factory=tuple)
     host: str = "0.0.0.0"
@@ -59,6 +62,9 @@ class Settings:
             sweep_batch_size=_int("SWEEP_BATCH_SIZE", 100),
             exclude_self_links=_bool("EXCLUDE_SELF_LINKS", True),
             include_entry_url=_bool("INCLUDE_ENTRY_URL", True),
+            fetch_previews=_bool("FETCH_PREVIEWS", True),
+            preview_batch_size=_int("PREVIEW_BATCH_SIZE", 50),
+            preview_concurrency=_int("PREVIEW_CONCURRENCY", 4),
             blocked_domains=_list("BLOCKED_DOMAINS"),
             cors_origins=tuple(o for o in (_str("CORS_ORIGINS", "") or "").split(",") if o.strip()),
             host=_str("HOST", "0.0.0.0") or "0.0.0.0",

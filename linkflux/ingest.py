@@ -47,6 +47,8 @@ async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dic
         own = entry_url_link(entry_url, entry.get("title"), {site_host}, settings.blocked_domains)
         if own is not None and own.url not in {link.url for link in links}:
             links.insert(0, own)
+    if feed.get("id") and feed.get("category"):
+        await db.upsert_feeds(pool, [feed])
     await db.replace_entry_links(
         pool,
         entry_id=int(entry["id"]),
@@ -72,6 +74,8 @@ async def ingest_entries(pool: AsyncConnectionPool, settings: Settings, pairs: l
 
 async def sweep(pool: AsyncConnectionPool, client: MinifluxClient, settings: Settings) -> dict:
     """Process every entry newer than the stored cursor. The first run is the backfill."""
+    # Refresh feed -> folder first, so moving a feed between folders takes effect without reprocessing.
+    await db.upsert_feeds(pool, await client.feeds())
     cursor = int(await db.get_state(pool, CURSOR_KEY, "0") or 0)
     entries_seen = links_stored = 0
     while True:

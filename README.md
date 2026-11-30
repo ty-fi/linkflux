@@ -34,6 +34,16 @@ for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a b
 - **Link-aggregator feeds.** Hacker News, Lobsters, Reddit and link blogs such as Daring Fireball
   put the cited article in the entry's *own* URL, and the body often holds only a "Comments" link.
   When an entry's URL is off-site, linkflux counts it as a citation (`INCLUDE_ENTRY_URL`).
+- **Folders.** Each sweep refreshes the feed-to-folder (Miniflux "category") mapping from
+  `/v1/feeds`, so you can filter by folder. Moving a feed between folders takes effect at the next
+  sweep, with no reprocessing. Feed counts are counted within the selected folder.
+- **Link previews.** A background worker fetches each linked page and reads its OpenGraph tags:
+  thumbnail image, page title and description. Most-cited links go first. The page title replaces
+  weak anchor text such as "download it" as the display title. Because links come from arbitrary
+  feeds, every fetch, including each redirect hop, must resolve to a public IP address. Pages are
+  HTML only, capped at 1 MB, with a 15-second deadline, and each link is attempted once. Linked
+  sites will see requests from your server; set `FETCH_PREVIEWS=false` to turn this off.
+  Thumbnails load directly from the image's host in your browser, with no referrer sent.
 - **Storage.** Results go in a dedicated `linkflux` schema, so Miniflux's migrations never collide
   with them, and links survive Miniflux's cleanup of old entries. Re-processing an entry replaces
   its mentions, so ingestion is idempotent.
@@ -84,6 +94,9 @@ content" on those feeds so Miniflux stores the full article.
 | `SWEEP_BATCH_SIZE` | `100` | Entries per API page. |
 | `EXCLUDE_SELF_LINKS` | `true` | Drop links to the feed's own site. |
 | `INCLUDE_ENTRY_URL` | `true` | Count an off-site entry URL as a citation. |
+| `FETCH_PREVIEWS` | `true` | Fetch linked pages for thumbnails, titles and descriptions. |
+| `PREVIEW_BATCH_SIZE` | `50` | Links fetched per preview batch. |
+| `PREVIEW_CONCURRENCY` | `4` | Simultaneous preview fetches. |
 | `BLOCKED_DOMAINS` | | Comma-separated extra domains to ignore. Subdomains are included. |
 | `CORS_ORIGINS` | | Comma-separated origins allowed to call the API, such as your ReactFlux URL. |
 
@@ -91,8 +104,9 @@ content" on those feeds so Miniflux stores the full article.
 
 | Endpoint | |
 |---|---|
-| `GET /api/links` | Links ranked by distinct feeds, then mentions. Params: `days` (default 7, `0` = all time), `min_feeds`, `q` (full-text search over anchor text, context, entry title, URL), `domain`, `feed_id`, `limit`, `offset`. |
+| `GET /api/links` | Links ranked by distinct feeds, then mentions. Params: `days` (default 7, `0` = all time), `min_feeds`, `q` (full-text search over anchor text, context, entry title, URL, page title), `domain`, `feed_id`, `category_id` (folder), `limit`, `offset`. Each row includes `title` (page title, else the most common anchor text) and `preview_image` / `preview_description` / `preview_site` when fetched. |
 | `GET /api/links/{id}` | One link with every entry that cited it, including context snippets. |
+| `GET /api/categories` | Folders, for the folder filter. |
 | `GET /api/domains` | Domains ranked by distinct citing feeds. Param: `days`. |
 | `GET /api/stats` | Totals and sweep cursor. |
 | `POST /webhook` | Miniflux webhook receiver. |
@@ -125,5 +139,4 @@ CI runs the tests on every push. Pushes to `main` and `v*` tags publish a multi-
 ## Roadmap
 
 - "Links" view inside ReactFlux: a small fork with a route and component that call `/api/links`.
-- Optional title fetching for links whose anchor text is unhelpful.
 - Per-feed boilerplate detection: links a single feed repeats in nearly every post.

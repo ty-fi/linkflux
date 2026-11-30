@@ -34,7 +34,7 @@ FEED_B = {"id": 2, "title": "Blog B", "site_url": "https://blog-b.example/"}
 def settings():
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         conn.execute("DROP SCHEMA IF EXISTS linkflux CASCADE")
-    return Settings(database_url=DATABASE_URL, webhook_secret=SECRET)
+    return Settings(database_url=DATABASE_URL, webhook_secret=SECRET, fetch_previews=False)
 
 
 @pytest.fixture
@@ -89,6 +89,8 @@ async def test_sweep_pages_through_api_and_advances_cursor(pool, settings):
 
     def handler(request: httpx.Request):
         assert request.headers["X-Auth-Token"] == "key"
+        if request.url.path == "/v1/feeds":
+            return httpx.Response(200, json=[{**FEED_A, "category": {"id": 5, "title": "Blogs"}}])
         after = int(request.url.params["after_entry_id"])
         limit = int(request.url.params["limit"])
         calls.append(after)
@@ -101,6 +103,10 @@ async def test_sweep_pages_through_api_and_advances_cursor(pool, settings):
     assert result == {"entries": 5, "links": 5, "cursor": 14}
     assert calls == [0, 11, 13, 14]
     assert await db.get_state(pool, "last_entry_id") == "14"
+
+    assert await db.categories(pool) == [{"id": 5, "title": "Blogs", "feeds": 1}]
+    assert len(await db.top_links(pool, days=0, category_id=5)) == 5
+    assert await db.top_links(pool, days=0, category_id=6) == []
 
     calls.clear()
     assert (await sweep(pool, client, small_batches))["entries"] == 0
@@ -119,6 +125,49 @@ async def test_entry_url_counts_for_link_aggregator_feeds(pool, settings):
     off = Settings(database_url=DATABASE_URL, include_entry_url=False)
     await ingest_entry(pool, off, entry(7, 3, comments, url="https://shared.example/story"), hn)
     assert (await db.top_links(pool, days=0))[0]["feeds"] == 1
+
+
+async def test_folder_filter_follows_feed_moves(pool, settings):
+    tech = {**FEED_A, "category": {"id": 1, "title": "Tech"}}
+    news = {**FEED_B, "category": {"id": 2, "title": "News"}}
+    await ingest_entry(pool, settings, entry(1, 1, '<a href="https://x.example/a">A</a>'), tech)
+    await ingest_entry(pool, settings, entry(2, 2, '<a href="https://x.example/b">B</a>', url="https://blog-b.example/p"), news)
+    assert [r["url"] for r in await db.top_links(pool, days=0, category_id=1)] == ["https://x.example/a"]
+    # Moving feed 2 into Tech (as a sweep's /v1/feeds refresh would) re-files its links.
+    await db.upsert_feeds(pool, [{**FEED_B, "category": {"id": 1, "title": "Tech"}}])
+    assert len(await db.top_links(pool, days=0, category_id=1)) == 2
+    assert [c["title"] for c in await db.categories(pool)] == ["Tech"]
+
+
+async def test_enricher_stores_previews_most_cited_first(pool, settings):
+    from linkflux import previews
+
+    await ingest_entry(pool, settings, entry(1, 1, '<a href="https://ok.example/">x</a><a href="https://pdf.example/">y</a>'), FEED_A)
+    await ingest_entry(pool, settings, entry(2, 2, '<a href="https://ok.example/">x</a><a href="https://down.example/">z</a>', url="https://blog-b.example/p"), FEED_B)
+
+    def handler(request):
+        if request.url.host == "ok.example":
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                '<meta property="og:title" content="OK Page"><meta property="og:image" content="https://ok.example/i.png">'))
+        if request.url.host == "pdf.example":
+            return httpx.Response(200, headers={"content-type": "application/pdf"}, content=b"x")
+        return httpx.Response(503)
+
+    async def allow(host):
+        return None
+
+    one_at_a_time = Settings(database_url=DATABASE_URL, preview_batch_size=1)
+    async with previews.make_client(httpx.MockTransport(handler)) as client:
+        assert await previews.enrich_batch(pool, client, one_at_a_time, allow) == 1
+        top = (await db.top_links(pool, days=0))[0]
+        assert (top["url"], top["title"], top["preview_image"]) == ("https://ok.example/", "OK Page", "https://ok.example/i.png")
+        assert await previews.enrich_batch(pool, client, settings, allow) == 2
+        assert await previews.enrich_batch(pool, client, settings, allow) == 0
+    statuses = {r["url"]: (await db.link_detail(pool, r["id"]))["preview_status"] for r in await db.top_links(pool, days=0)}
+    assert statuses == {"https://ok.example/": "ok", "https://pdf.example/": "not_html",
+                        "https://down.example/": "error: HTTPStatusError"}
+    # Search also matches the fetched page title.
+    assert [r["url"] for r in await db.top_links(pool, days=0, q="OK Page")] == ["https://ok.example/"]
 
 
 def test_webhook_and_api(settings):
@@ -146,6 +195,7 @@ def test_webhook_and_api(settings):
         assert detail["mentions"][0]["entry_title"] == "Entry 100"
         assert client.get("/api/links/999999").status_code == 404
         assert client.get("/api/domains", params={"days": 0}).json()[0]["domain"] == "news.example"
+        assert client.get("/api/categories").json() == []
         assert "linkflux" in client.get("/").text
 
 
