@@ -70,6 +70,7 @@ async def test_ingest_is_idempotent_and_ranks_by_feeds(pool, settings):
     assert [r["url"] for r in rows] == ["https://shared.example/story", "https://only-a.example/"]
     assert rows[0]["feeds"] == 2 and rows[0]["mentions"] == 2
     assert rows[0]["title"] == "Big story"
+    assert rows[0]["feed_titles"] == ["Blog A", "Blog B"]  # distinct, earliest citer first
     assert (await db.top_links(pool, days=0, min_feeds=2))[0]["url"] == "https://shared.example/story"
     assert [r["url"] for r in await db.top_links(pool, days=0, q="thing")] == ["https://only-a.example/"]
     assert len(await db.top_links(pool, days=0, domain="shared.example")) == 1

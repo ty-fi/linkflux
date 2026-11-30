@@ -274,7 +274,7 @@ async def top_links(
                    FILTER (WHERE length(m.anchor_text) > 3
                            AND lower(m.anchor_text) <> ALL (%(generic)s)
                            AND m.anchor_text NOT LIKE 'http%%') AS anchor_title,
-               array_agg(DISTINCT m.feed_title) AS feed_titles
+               array_agg(m.feed_title ORDER BY m.published_at, m.entry_id) AS feed_titles
         FROM linkflux.mentions m
         JOIN linkflux.links l ON l.id = m.link_id
         WHERE (%(days)s = 0 OR m.published_at >= now() - make_interval(days => %(days)s))
@@ -301,6 +301,7 @@ async def top_links(
         rows = await cur.fetchall()
     for row in rows:  # the page's own title beats anchor text like "download it"
         row["title"] = row["preview_title"] or row["anchor_title"]
+        row["feed_titles"] = list(dict.fromkeys(row["feed_titles"]))  # distinct, earliest citer first
     return rows
 
 

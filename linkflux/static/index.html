@@ -46,6 +46,10 @@
   .title { font-weight: 600; color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
   .title:hover { color: var(--accent); }
   .meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  .sources { color: var(--fg); }
+  button.more.dots { text-decoration: none; font-weight: 600; letter-spacing: 0.05em; padding: 0 4px;
+                     border-radius: 4px; }
+  button.more.dots:hover, button.more.dots[aria-expanded="true"] { background: var(--line); color: var(--fg); }
   .chip { background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 0 8px; font-weight: 600; }
   button.more, a.dom { background: none; border: 0; padding: 0; font: inherit; color: var(--muted);
                        cursor: pointer; text-decoration: underline dotted; }
@@ -124,11 +128,13 @@ async function load(append = false) {
         <a class="title" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url)}</a>
         ${r.preview_description ? `<div class="desc">${esc(r.preview_description)}</div>` : ""}
         <div class="meta">
-          <span class="chip" title="${esc((r.feed_titles || []).join(", "))}">${r.feeds} feed${r.feeds === 1 ? "" : "s"}</span>
+          <span class="chip">${r.feeds} feed${r.feeds === 1 ? "" : "s"}</span>
+          <span><span class="sources" title="${esc((r.feed_titles || []).join(", "))}">${esc((r.feed_titles || []).slice(0, 2).join(", "))}</span>${
+            (r.feed_titles || []).length > 2 ? ` +${r.feed_titles.length - 2}` : ""}
+            <button class="more dots" type="button" aria-expanded="false" aria-label="Show sources" title="Show sources">…</button></span>
           <a class="dom" data-domain="${esc(r.domain)}">${esc(r.domain)}</a>
           <span>${r.mentions} mention${r.mentions === 1 ? "" : "s"}</span>
           <span>${ago(r.last_seen)}</span>
-          <button class="more" type="button">cited by…</button>
         </div>
       </div>
     </li>`));
@@ -142,7 +148,8 @@ list.addEventListener("click", async (ev) => {
   if (!btn) return;
   const li = btn.closest("li.link");
   const open = li.querySelector(".mentions");
-  if (open) return open.remove();
+  if (open) { btn.setAttribute("aria-expanded", "false"); return open.remove(); }
+  btn.setAttribute("aria-expanded", "true");
   const d = await (await fetch("api/links/" + li.dataset.id)).json();
   li.insertAdjacentHTML("beforeend", `<div class="mentions">${d.mentions.map((m) => `
     <div class="mention">
