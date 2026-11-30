@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from linkflux import db
 from linkflux.config import Settings
-from linkflux.ingest import ingest_entry, sweep
+from linkflux.ingest import CURSOR_KEY, apply_filter_changes, ingest_entry, sweep
 from linkflux.main import create_app
 from linkflux.miniflux import MinifluxClient, verify_signature
 
@@ -193,6 +193,59 @@ async def test_retention_skips_and_prunes_old_links(pool, settings):
     keep_all = Settings(database_url=DATABASE_URL, retention_days=0)
     await ingest_entry(pool, keep_all, entry(5, 1, '<a href="https://ancient.example/">a</a>', published=days_ago(400)), FEED_A)
     assert "https://ancient.example/" in {r["url"] for r in await db.top_links(pool, days=0)}
+
+
+async def test_filter_changes_purge_and_trigger_reextract(pool, settings):
+    assert await apply_filter_changes(pool, settings) is False  # fresh install: nothing to redo
+    await ingest_entry(pool, settings, entry(1, 1, '<a href="https://spam.example/x">s</a><a href="https://good.example/">g</a>'), FEED_A)
+    await db.set_state(pool, CURSOR_KEY, "99")
+    assert await apply_filter_changes(pool, settings) is False  # unchanged
+
+    stricter = Settings(database_url=DATABASE_URL, blocked_domains=("spam.example",))
+    assert await apply_filter_changes(pool, stricter) is True
+    assert [r["url"] for r in await db.top_links(pool, days=0)] == ["https://good.example/"]
+    assert await db.get_state(pool, CURSOR_KEY) == "0"  # next sweep re-extracts everything
+    assert await apply_filter_changes(pool, stricter) is False
+
+
+async def test_upgrade_without_signature_purges_retailers(pool, settings):
+    lax = Settings(database_url=DATABASE_URL, block_retailers=False)
+    await ingest_entry(pool, lax, entry(1, 1, '<a href="https://amazon.com/dp/1">buy</a>'), FEED_A)
+    assert await apply_filter_changes(pool, settings) is True  # existing links, no stored signature
+    assert await db.top_links(pool, days=0) == []
+
+
+def test_image_proxy(settings, monkeypatch):
+    import linkflux.main as main_mod
+    import linkflux.previews as previews_mod
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=b"JPEGDATA")
+
+    async def allow(host):
+        return None
+
+    monkeypatch.setattr(main_mod, "make_client", lambda proxy=None: previews_mod.make_client(httpx.MockTransport(handler)))
+    monkeypatch.setattr(previews_mod, "check_public_host", allow)
+    with TestClient(create_app(settings)) as client:
+        import asyncio
+        from linkflux.previews import Preview
+
+        pool = client.app.state.pool
+        async def seed():
+            await ingest_entry(pool, settings, entry(1, 1, '<a href="https://pic.example/">p</a>'), FEED_A)
+            [row] = await db.top_links(pool, days=0)
+            await db.save_preview(pool, row["id"], Preview(title="P", image="https://cdn.example/p.jpg"), "ok")
+            return row["id"]
+        link_id = client.portal.call(seed)
+
+        [row] = client.get("/api/links", params={"days": 0}).json()
+        assert row["image_url"] == f"api/links/{link_id}/image"
+        resp = client.get(f"/api/links/{link_id}/image")
+        assert resp.status_code == 200 and resp.content == b"JPEGDATA"
+        assert resp.headers["content-type"] == "image/jpeg"
+        assert "sandbox" in resp.headers["content-security-policy"]
+        assert client.get("/api/links/999999/image").status_code == 404
 
 
 def test_webhook_and_api(settings):

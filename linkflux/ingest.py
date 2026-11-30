@@ -10,12 +10,35 @@ from psycopg_pool import AsyncConnectionPool
 
 from . import db
 from .config import Settings
-from .extract import entry_url_link, extract_links, host_of
+from .extract import entry_url_link, extract_links, host_of, is_noise
 from .miniflux import MinifluxClient
 
 log = logging.getLogger("linkflux")
 
 CURSOR_KEY = "last_entry_id"
+FILTERS_KEY = "filter_signature"
+
+
+async def apply_filter_changes(pool: AsyncConnectionPool, settings: Settings) -> bool:
+    """If the filters changed since the last run, purge newly blocked links and re-extract everything.
+
+    Purging covers links from entries Miniflux has already deleted; resetting the cursor makes the
+    next sweep re-extract every entry still in Miniflux under the new rules.
+    """
+    signature = settings.filter_signature
+    previous = await db.get_state(pool, FILTERS_KEY)
+    if previous == signature:
+        return False
+    # No signature + existing links = an install from before signatures existed; treat it as changed.
+    changed = previous is not None or await db.has_links(pool)
+    if changed:
+        purged = await db.delete_links_where(
+            pool, lambda url: is_noise(url, settings.blocked_domains, settings.block_retailers)
+        )
+        await db.set_state(pool, CURSOR_KEY, "0")
+        log.info("filters changed: purged %s links, re-extracting all entries", purged)
+    await db.set_state(pool, FILTERS_KEY, signature)
+    return changed
 
 
 def _parse_time(value: str | None) -> datetime:
@@ -42,9 +65,11 @@ async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dic
         self_hosts=self_hosts,
         blocked_domains=settings.blocked_domains,
         exclude_self=settings.exclude_self_links,
+        block_retailers=settings.block_retailers,
     )
     if settings.include_entry_url and site_host:
-        own = entry_url_link(entry_url, entry.get("title"), {site_host}, settings.blocked_domains)
+        own = entry_url_link(entry_url, entry.get("title"), {site_host}, settings.blocked_domains,
+                             settings.block_retailers)
         if own is not None and own.url not in {link.url for link in links}:
             links.insert(0, own)
     published_at = _parse_time(entry.get("published_at") or entry.get("created_at"))

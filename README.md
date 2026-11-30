@@ -30,7 +30,13 @@ for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a b
   - Share buttons (`twitter.com/intent`, `facebook.com/sharer`, …).
   - Image and media files.
   - Feed plumbing such as feedburner and tracking pixels.
+  - Online stores (Amazon, Walmart, Best Buy, …) and affiliate redirectors (Skimlinks, CJ, Impact, …),
+    on by default (`BLOCK_RETAILERS`). Store domains match exactly, so `aws.amazon.com` or
+    `corporate.walmart.com` still count.
   - Anything in `BLOCKED_DOMAINS`.
+
+  When the filters change (a linkflux upgrade or a change to these settings), linkflux purges
+  newly blocked links on startup and re-extracts every entry still in Miniflux.
 - **Link-aggregator feeds.** Hacker News, Lobsters, Reddit and link blogs such as Daring Fireball
   put the cited article in the entry's *own* URL, and the body often holds only a "Comments" link.
   When an entry's URL is off-site, linkflux counts it as a citation (`INCLUDE_ENTRY_URL`).
@@ -40,13 +46,13 @@ for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a b
 - **Folders.** Each sweep refreshes the feed-to-folder (Miniflux "category") mapping from
   `/v1/feeds`, so you can filter by folder. Moving a feed between folders takes effect at the next
   sweep, with no reprocessing. Feed counts are counted within the selected folder.
-- **Link previews.** A background worker fetches each linked page and reads its OpenGraph tags:
+- **Link previews.** A background task (a plain loop in the service, not an AI) fetches each linked page and reads its OpenGraph tags:
   thumbnail image, page title and description. Most-cited links go first. The page title replaces
   weak anchor text such as "download it" as the display title. Because links come from arbitrary
   feeds, every fetch, including each redirect hop, must resolve to a public IP address. Pages are
-  HTML only, capped at 1 MB, with a 15-second deadline, and each link is attempted once. Linked
-  sites will see requests from your server; set `FETCH_PREVIEWS=false` to turn this off.
-  Thumbnails load directly from the image's host in your browser, with no referrer sent.
+  HTML only, capped at 1 MB, with a 15-second deadline, and each link is attempted once.
+  Thumbnails are served through linkflux, so your browser never contacts image hosts. See
+  [Privacy](#privacy) for hiding your server's address too.
 - **Storage.** Results go in a dedicated `linkflux` schema, so Miniflux's migrations never collide
   with them. Re-processing an entry replaces
   its mentions, so ingestion is idempotent.
@@ -85,6 +91,40 @@ Miniflux's tables.
 **Coverage tip.** Feeds that publish only summaries contain few links. Enable "Fetch original
 content" on those feeds so Miniflux stores the full article.
 
+## Privacy
+
+When fetching previews, linkflux requests linked pages and their images, so those sites see the
+address linkflux connects from. Viewers' browsers load thumbnails from linkflux, never from the image
+hosts (`PROXY_IMAGES`). To hide your server's address as well, set `PREVIEW_PROXY` to route those
+fetches through a VPN or Tor. Miniflux API calls never go through the proxy.
+
+**VPN**, using [gluetun](https://github.com/qdm12/gluetun) with its built-in HTTP proxy (works with
+most VPN providers):
+
+```yaml
+gluetun:
+  image: qmcgaw/gluetun
+  cap_add: [NET_ADMIN]
+  devices: [/dev/net/tun]
+  environment:
+    VPN_SERVICE_PROVIDER: mullvad   # your provider; see gluetun's wiki for its settings
+    VPN_TYPE: wireguard
+    WIREGUARD_PRIVATE_KEY: ...
+    HTTPPROXY: "on"
+
+linkflux:
+  environment:
+    PREVIEW_PROXY: http://gluetun:8888
+```
+
+**Tor**: run any Tor SOCKS proxy container and set `PREVIEW_PROXY: socks5://tor:9050`. Expect more
+sites to block or challenge Tor exits, so fewer links will get previews.
+
+Without a proxy, set `FETCH_PREVIEWS=false` to stop all fetching of linked sites. Rows then use
+anchor text for titles and a domain initial instead of thumbnails. The private-address checks run
+on linkflux's own DNS lookups, so your DNS resolver still sees linked hostnames even when a proxy
+is set.
+
 ## Configuration
 
 | Variable | Default | |
@@ -101,6 +141,9 @@ content" on those feeds so Miniflux stores the full article.
 | `FETCH_PREVIEWS` | `true` | Fetch linked pages for thumbnails, titles and descriptions. |
 | `PREVIEW_BATCH_SIZE` | `50` | Links fetched per preview batch. |
 | `PREVIEW_CONCURRENCY` | `4` | Simultaneous preview fetches. |
+| `BLOCK_RETAILERS` | `true` | Drop links to online stores and affiliate redirectors. |
+| `PREVIEW_PROXY` | | `http://`, `https://` or `socks5://` proxy for fetching linked pages and images. |
+| `PROXY_IMAGES` | `true` | Serve thumbnails through linkflux instead of from the image host. |
 | `BLOCKED_DOMAINS` | | Comma-separated extra domains to ignore. Subdomains are included. |
 | `CORS_ORIGINS` | | Comma-separated origins allowed to call the API, such as your ReactFlux URL. |
 
@@ -126,8 +169,8 @@ docker compose exec linkflux python -m linkflux sweep      # catch up now
 docker compose exec linkflux python -m linkflux reprocess  # re-extract all entries still in Miniflux
 ```
 
-Run `reprocess` after upgrading linkflux or changing filters. Links from entries Miniflux has
-already deleted are kept as they were, until they age out of the retention window.
+Filter changes are applied automatically on startup, so `reprocess` is rarely needed. Use it to
+force a full re-extraction, for example after enabling "Fetch original content" on many feeds.
 
 ## Development
 

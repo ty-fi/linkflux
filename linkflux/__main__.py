@@ -14,7 +14,7 @@ import sys
 
 from . import db
 from .config import Settings
-from .ingest import CURSOR_KEY, sweep
+from .ingest import CURSOR_KEY, apply_filter_changes, sweep
 from .miniflux import MinifluxClient
 
 
@@ -26,6 +26,7 @@ async def _run_sweep(reset: bool) -> dict:
     client = MinifluxClient(settings.miniflux_url, settings.miniflux_api_key)
     try:
         await db.migrate(pool)
+        await apply_filter_changes(pool, settings)
         if reset:
             await db.set_state(pool, CURSOR_KEY, "0")
         result = await sweep(pool, client, settings)

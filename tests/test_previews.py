@@ -73,3 +73,26 @@ async def test_fetch_skips_non_html_and_redirect_loops():
         assert await fetch_preview(client, "https://example.com/doc.pdf", allow_all) is None
         with pytest.raises(httpx.TooManyRedirects):
             await fetch_preview(client, "https://example.com/loop", allow_all)
+
+
+async def test_fetch_image_accepts_raster_and_rejects_svg_or_oversize():
+    from linkflux.previews import MAX_IMAGE_BYTES, fetch_image
+
+    def handler(request):
+        if request.url.path.endswith(".svg"):
+            return httpx.Response(200, headers={"content-type": "image/svg+xml"}, content=b"<svg/>")
+        if request.url.path.endswith("big.png"):
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"x" * (MAX_IMAGE_BYTES + 10))
+        return httpx.Response(200, headers={"content-type": "image/png; charset=binary"}, content=b"\x89PNG")
+
+    async with make_client(httpx.MockTransport(handler)) as client:
+        img = await fetch_image(client, "https://cdn.example/a.png", allow_all)
+        assert (img.content_type, img.body) == ("image/png", b"\x89PNG")
+        assert await fetch_image(client, "https://cdn.example/a.svg", allow_all) is None
+        assert await fetch_image(client, "https://cdn.example/big.png", allow_all) is None
+
+
+async def test_proxy_setting_builds_clients():
+    for proxy in ("http://gluetun:8888", "socks5://tor:9050"):
+        async with make_client(proxy=proxy):
+            pass

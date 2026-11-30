@@ -41,9 +41,22 @@ class Settings:
     preview_batch_size: int = 50
     preview_concurrency: int = 4
     blocked_domains: tuple[str, ...] = field(default_factory=tuple)
+    block_retailers: bool = True
+    preview_proxy: str | None = None
+    proxy_images: bool = True
     cors_origins: tuple[str, ...] = field(default_factory=tuple)
     host: str = "0.0.0.0"
     port: int = 8000
+
+    @property
+    def filter_signature(self) -> str:
+        """Changes whenever anything that decides which links are kept changes."""
+        from .extract import FILTER_VERSION
+
+        return "|".join(str(x) for x in (
+            FILTER_VERSION, ",".join(sorted(self.blocked_domains)), self.block_retailers,
+            self.exclude_self_links, self.include_entry_url,
+        ))
 
     @property
     def sweep_enabled(self) -> bool:
@@ -68,6 +81,9 @@ class Settings:
             preview_batch_size=_int("PREVIEW_BATCH_SIZE", 50),
             preview_concurrency=_int("PREVIEW_CONCURRENCY", 4),
             blocked_domains=_list("BLOCKED_DOMAINS"),
+            block_retailers=_bool("BLOCK_RETAILERS", True),
+            preview_proxy=_str("PREVIEW_PROXY"),
+            proxy_images=_bool("PROXY_IMAGES", True),
             cors_origins=tuple(o for o in (_str("CORS_ORIGINS", "") or "").split(",") if o.strip()),
             host=_str("HOST", "0.0.0.0") or "0.0.0.0",
             port=_int("PORT", 8000),

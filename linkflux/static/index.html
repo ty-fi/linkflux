@@ -118,8 +118,8 @@ async function load(append = false) {
   rows.forEach((r, i) => list.insertAdjacentHTML("beforeend", `
     <li class="link" data-id="${r.id}">
       <span class="rank">${offset + i + 1}.</span>
-      <a class="thumb" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><span>${esc(r.domain[0] || "")}</span>${r.preview_image
-        ? `<img src="${esc(r.preview_image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}</a>
+      <a class="thumb" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><span>${esc(r.domain[0] || "")}</span>${r.image_url
+        ? `<img src="${esc(r.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}</a>
       <div class="body">
         <a class="title" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url)}</a>
         ${r.preview_description ? `<div class="desc">${esc(r.preview_description)}</div>` : ""}

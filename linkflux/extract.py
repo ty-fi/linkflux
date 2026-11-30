@@ -29,6 +29,36 @@ DEFAULT_BLOCKED_DOMAINS = frozenset(
     }
 )
 
+# Bump when the built-in filters change, so existing installs purge and re-extract automatically.
+FILTER_VERSION = 3
+
+# Online stores, matched on the exact host so e.g. aws.amazon.com or corporate.walmart.com still count.
+RETAILER_HOSTS = frozenset(
+    {
+        "amazon.com", "smile.amazon.com", "amazon.co.uk", "amazon.ca", "amazon.de", "amazon.fr",
+        "amazon.it", "amazon.es", "amazon.co.jp", "amazon.in", "amazon.com.au", "amazon.com.mx",
+        "amazon.com.br", "amazon.nl", "amazon.se", "amzn.to", "amzn.eu", "a.co", "link.amazon",
+        "walmart.com", "bestbuy.com", "target.com", "ebay.com", "ebay.co.uk", "newegg.com",
+        "bhphotovideo.com", "costco.com", "homedepot.com", "lowes.com", "kohls.com", "macys.com",
+        "nordstrom.com", "wayfair.com", "overstock.com", "samsclub.com", "staples.com",
+        "officedepot.com", "rei.com", "dickssportinggoods.com", "chewy.com", "zappos.com",
+        "aliexpress.com", "temu.com", "shein.com", "adorama.com", "microcenter.com",
+        "gamestop.com", "qvc.com", "woot.com", "meh.com", "crutchfield.com", "sweetwater.com",
+    }
+)
+
+# Affiliate-link redirectors; matched with subdomains.
+AFFILIATE_DOMAINS = frozenset(
+    {
+        "skimresources.com", "redirectingat.com", "skimlinks.com", "viglink.com", "linksynergy.com",
+        "shareasale.com", "anrdoezrs.net", "jdoqocy.com", "tkqlhce.com", "dpbolvw.net", "kqzyfj.com",
+        "awin1.com", "pjtra.com", "pntra.com", "pjatr.com", "gopjn.com", "sjv.io", "pxf.io",
+        "ojrq.net", "evyy.net", "avantlink.com", "howl.me", "geni.us", "fave.co", "shop-links.co",
+        "go2cloud.org", "rstyle.me", "shopstyle.it", "ltk.app", "liketk.it", "linkby.com",
+        "sovrn.co", "narrativ.com", "bam-x.com", "zlnk.co",
+    }
+)
+
 # (host, path prefix) pairs for share buttons and "post this" intents.
 SHARE_PATTERNS = (
     ("twitter.com", "/intent"), ("twitter.com", "/share"), ("x.com", "/intent"),
@@ -144,12 +174,14 @@ def is_self_link(host: str, self_hosts) -> bool:
     return False
 
 
-def is_noise(url: str, blocked_domains=()) -> bool:
+def is_noise(url: str, blocked_domains=(), block_retailers: bool = True) -> bool:
     parts = urlsplit(url)
     host = parts.hostname or ""
     if host.startswith("www."):
         host = host[4:]
     if _matches_domain(host, DEFAULT_BLOCKED_DOMAINS) or _matches_domain(host, blocked_domains):
+        return True
+    if block_retailers and (host in RETAILER_HOSTS or _matches_domain(host, AFFILIATE_DOMAINS)):
         return True
     path = parts.path
     path_lower = path.lower()
@@ -171,14 +203,16 @@ def _context_for(node) -> str:
     return ""
 
 
-def entry_url_link(url: str | None, title: str | None, self_hosts=(), blocked_domains=()) -> Link | None:
+def entry_url_link(
+    url: str | None, title: str | None, self_hosts=(), blocked_domains=(), block_retailers: bool = True
+) -> Link | None:
     """The entry's own URL as a citation, when it points off-site.
 
     Link-aggregator feeds (Hacker News, Lobsters, Reddit) and link blogs put the
     cited article in the entry URL rather than in the body.
     """
     normalized = normalize_url(url)
-    if normalized is None or is_noise(normalized, blocked_domains):
+    if normalized is None or is_noise(normalized, blocked_domains, block_retailers):
         return None
     domain = host_of(normalized)
     self_hosts = {h for h in (s.lower().removeprefix("www.") for s in self_hosts) if h}
@@ -193,6 +227,7 @@ def extract_links(
     self_hosts=(),
     blocked_domains=(),
     exclude_self: bool = True,
+    block_retailers: bool = True,
 ) -> list[Link]:
     """Return the distinct, normalized, non-noise links in an entry's HTML."""
     if not html or not html.strip():
@@ -202,7 +237,7 @@ def extract_links(
     found: dict[str, Link] = {}
     for node in tree.css("a[href]"):
         url = normalize_url(node.attributes.get("href"), base_url)
-        if url is None or is_noise(url, blocked_domains):
+        if url is None or is_noise(url, blocked_domains, block_retailers):
             continue
         domain = host_of(url)
         if exclude_self and is_self_link(domain, self_hosts):

@@ -219,6 +219,29 @@ async def prune_expired(pool: AsyncConnectionPool, retention_days: int) -> dict:
     return {"mentions": mentions, "links": await prune_orphans(pool)}
 
 
+async def preview_image(pool: AsyncConnectionPool, link_id: int) -> str | None:
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT preview_image FROM linkflux.links WHERE id = %s", (link_id,))
+        row = await cur.fetchone()
+    return row[0] if row else None
+
+
+async def has_links(pool: AsyncConnectionPool) -> bool:
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT EXISTS (SELECT 1 FROM linkflux.links)")
+        return (await cur.fetchone())[0]
+
+
+async def delete_links_where(pool: AsyncConnectionPool, predicate) -> int:
+    """Delete links (and their mentions) whose URL matches ``predicate``."""
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT id, url FROM linkflux.links")
+        doomed = [link_id for link_id, url in await cur.fetchall() if predicate(url)]
+        if doomed:
+            await conn.execute("DELETE FROM linkflux.links WHERE id = ANY(%s)", (doomed,))
+    return len(doomed)
+
+
 async def prune_orphans(pool: AsyncConnectionPool) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(

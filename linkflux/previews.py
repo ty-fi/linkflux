@@ -25,10 +25,13 @@ from .extract import squash
 log = logging.getLogger("linkflux")
 
 MAX_BYTES = 1_000_000
+MAX_IMAGE_BYTES = 5_000_000
+# Raster formats only: SVG can carry script, and images are served from linkflux's own origin.
+IMAGE_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif")
 MAX_REDIRECTS = 5
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 DEADLINE = 15.0  # total seconds per page, so a slow drip-feeding server can't stall a batch
-USER_AGENT = "Mozilla/5.0 (compatible; linkflux/0.2; +https://github.com/ty-fi/linkflux)"
+USER_AGENT = "Mozilla/5.0 (compatible; linkflux/0.3; +https://github.com/ty-fi/linkflux)"
 
 
 @dataclass(frozen=True)
@@ -91,41 +94,80 @@ async def check_public_host(host: str) -> None:
         raise BlockedAddress(f"{host} resolves to a non-public address")
 
 
-async def fetch_preview(client: httpx.AsyncClient, url: str, check_host=check_public_host) -> Preview | None:
-    """Fetch ``url`` and return its preview, or None if it isn't an HTML page."""
+@dataclass(frozen=True)
+class Fetched:
+    url: str
+    content_type: str
+    body: bytes
+    encoding: str | None
+
+
+async def guarded_get(
+    client: httpx.AsyncClient, url: str, *, accept, max_bytes: int, check_host=None,
+    headers: dict | None = None,
+) -> Fetched | None:
+    """GET ``url``, checking every redirect hop resolves publicly.
+
+    Returns None when the response's content type isn't accepted by ``accept(content_type)``;
+    the body is read up to ``max_bytes`` + 1 bytes, so callers can tell when it was cut off.
+    """
+    check_host = check_host or check_public_host
     for _ in range(MAX_REDIRECTS + 1):
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise BlockedAddress(f"unsupported URL {url}")
         await check_host(parts.hostname)
-        async with client.stream("GET", url) as resp:
+        async with client.stream("GET", url, headers=headers) as resp:
             if resp.is_redirect and "location" in resp.headers:
                 url = urljoin(url, resp.headers["location"])
                 continue
             resp.raise_for_status()
-            if "html" not in resp.headers.get("content-type", "").lower():
+            content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            if not accept(content_type):
                 return None
             body = bytearray()
             async for chunk in resp.aiter_bytes():
                 body += chunk
-                if len(body) >= MAX_BYTES:
+                if len(body) > max_bytes:
                     break
-            html = bytes(body).decode(resp.encoding or "utf-8", errors="replace")
-            return parse_preview(html, str(resp.url))
+            return Fetched(str(resp.url), content_type, bytes(body), resp.encoding)
     raise httpx.TooManyRedirects(f"too many redirects for {url}")
 
 
-def make_client(transport=None) -> httpx.AsyncClient:
+async def fetch_preview(client: httpx.AsyncClient, url: str, check_host=None) -> Preview | None:
+    """Fetch ``url`` and return its preview, or None if it isn't an HTML page."""
+    page = await guarded_get(client, url, accept=lambda t: "html" in t, max_bytes=MAX_BYTES, check_host=check_host)
+    if page is None:
+        return None
+    html = page.body[:MAX_BYTES].decode(page.encoding or "utf-8", errors="replace")
+    return parse_preview(html, page.url)
+
+
+async def fetch_image(client: httpx.AsyncClient, url: str, check_host=None) -> Fetched | None:
+    """Fetch a preview image for serving through linkflux. None if it isn't a raster image or is too big."""
+    image = await asyncio.wait_for(
+        guarded_get(client, url, accept=lambda t: t in IMAGE_TYPES, max_bytes=MAX_IMAGE_BYTES,
+                    check_host=check_host, headers={"Accept": "image/avif,image/webp,image/*;q=0.8"}),
+        DEADLINE,
+    )
+    if image is None or len(image.body) > MAX_IMAGE_BYTES:
+        return None
+    return image
+
+
+def make_client(transport=None, proxy: str | None = None) -> httpx.AsyncClient:
+    """HTTP client for fetching linked pages; ``proxy`` (http://, https:// or socks5://) hides our IP."""
     return httpx.AsyncClient(
         follow_redirects=False,  # redirects are followed by hand so each hop is checked
         timeout=TIMEOUT,
         headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
         transport=transport,
+        proxy=proxy,
     )
 
 
 async def enrich_batch(
-    pool: AsyncConnectionPool, client: httpx.AsyncClient, settings: Settings, check_host=check_public_host
+    pool: AsyncConnectionPool, client: httpx.AsyncClient, settings: Settings, check_host=None
 ) -> int:
     """Fetch previews for the most-cited links that don't have one yet. Returns the count attempted."""
     pending = await db.links_needing_preview(pool, settings.preview_batch_size)
@@ -149,17 +191,16 @@ async def enrich_batch(
     return len(pending)
 
 
-async def enrich_forever(pool: AsyncConnectionPool, settings: Settings) -> None:
-    async with make_client() as client:
-        while True:
-            try:
-                count = await enrich_batch(pool, client, settings)
-                if count:
-                    log.info("fetched %s link previews", count)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("preview batch failed")
-                count = 0
-            # Keep going while there's a backlog; otherwise check back in a minute.
-            await asyncio.sleep(1 if count >= settings.preview_batch_size else 60)
+async def enrich_forever(pool: AsyncConnectionPool, settings: Settings, client: httpx.AsyncClient) -> None:
+    while True:
+        try:
+            count = await enrich_batch(pool, client, settings)
+            if count:
+                log.info("fetched %s link previews", count)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("preview batch failed")
+            count = 0
+        # Keep going while there's a backlog; otherwise check back in a minute.
+        await asyncio.sleep(1 if count >= settings.preview_batch_size else 60)

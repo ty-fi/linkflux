@@ -8,13 +8,13 @@ from importlib import resources
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from . import db
 from .config import Settings
-from .ingest import ingest_entries, prune_forever, sweep_forever
+from .ingest import apply_filter_changes, ingest_entries, prune_forever, sweep_forever
 from .miniflux import MinifluxClient, verify_signature
-from .previews import enrich_forever
+from .previews import enrich_forever, fetch_image, make_client
 
 log = logging.getLogger("linkflux")
 
@@ -26,6 +26,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.pool = await db.open_pool(settings.database_url)
         await db.migrate(app.state.pool)
+        await apply_filter_changes(app.state.pool, settings)
         app.state.sweep_lock = asyncio.Lock()
         client = sweeper = None
         if settings.sweep_enabled:
@@ -35,7 +36,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             log.warning("MINIFLUX_URL/MINIFLUX_API_KEY not set: webhook-only mode, no backfill or sweep")
         pruner = asyncio.create_task(prune_forever(app.state.pool, settings)) if settings.retention_days > 0 else None
-        enricher = asyncio.create_task(enrich_forever(app.state.pool, settings)) if settings.fetch_previews else None
+        # One client for all outbound fetches of linked sites, so PREVIEW_PROXY covers pages and images.
+        app.state.http = make_client(proxy=settings.preview_proxy)
+        if settings.preview_proxy:
+            log.info("fetching linked pages and images through PREVIEW_PROXY")
+        enricher = (asyncio.create_task(enrich_forever(app.state.pool, settings, app.state.http))
+                    if settings.fetch_previews else None)
         if not settings.webhook_secret:
             log.warning("WEBHOOK_SECRET not set: /webhook is disabled")
         try:
@@ -47,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await asyncio.gather(task, return_exceptions=True)
             if client:
                 await client.aclose()
+            await app.state.http.aclose()
             await app.state.pool.close()
 
     app = FastAPI(title="linkflux", lifespan=lifespan)
@@ -54,6 +61,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(
             CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["GET"], allow_headers=["*"]
         )
+
+    def image_url(row: dict) -> str | None:
+        """Relative URL the page should load the thumbnail from (proxied through linkflux by default)."""
+        if not row.get("preview_image"):
+            return None
+        return f"api/links/{row['id']}/image" if settings.proxy_images else row["preview_image"]
 
     index_html = resources.files("linkflux").joinpath("static/index.html").read_text()
 
@@ -104,17 +117,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit: int = Query(50, ge=1, le=500),
         offset: int = Query(0, ge=0),
     ):
-        return await db.top_links(
+        rows = await db.top_links(
             request.app.state.pool, days=days, min_feeds=min_feeds, q=q, domain=domain,
             feed_id=feed_id, category_id=category_id, limit=limit, offset=offset,
         )
+        for row in rows:
+            row["image_url"] = image_url(row)
+        return rows
 
     @app.get("/api/links/{link_id}")
     async def api_link(request: Request, link_id: int):
         link = await db.link_detail(request.app.state.pool, link_id)
         if link is None:
             raise HTTPException(404)
+        link["image_url"] = image_url(link)
         return link
+
+    @app.get("/api/links/{link_id}/image", include_in_schema=False)
+    async def api_link_image(request: Request, link_id: int):
+        """The link's preview image, fetched by linkflux so the viewer's browser never contacts the image host."""
+        source = await db.preview_image(request.app.state.pool, link_id)
+        if not source:
+            raise HTTPException(404)
+        try:
+            image = await fetch_image(request.app.state.http, source)
+        except Exception as exc:
+            log.info("image fetch failed for link %s: %s", link_id, exc)
+            image = None
+        if image is None:
+            raise HTTPException(404)
+        return Response(
+            image.body,
+            media_type=image.content_type,
+            headers={
+                "Cache-Control": "public, max-age=604800, immutable",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/api/domains")
     async def api_domains(request: Request, days: int = Query(7, ge=0, le=3650), limit: int = Query(50, ge=1, le=500)):

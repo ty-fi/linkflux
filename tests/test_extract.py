@@ -100,3 +100,26 @@ def test_entry_url_link_for_aggregator_feeds():
     # A normal blog post's URL is on the feed's own site, so it isn't a citation.
     assert entry_url_link("https://blog.example.com/p/1", "Post", {"example.com"}) is None
     assert entry_url_link("https://github.com/x", "t", set()) is None
+
+
+@pytest.mark.parametrize("url, blocked", [
+    ("https://amazon.com/dp/B0123", True),
+    ("https://www.amazon.co.uk/dp/B0123", True),
+    ("https://amzn.to/3abc", True),
+    ("https://link.amazon/xyz", True),
+    ("https://bestbuy.com/site/x.p", True),
+    ("https://go.skimresources.com/?id=1&url=x", True),
+    ("https://click.linksynergy.com/deeplink?id=1", True),
+    ("https://aws.amazon.com/blogs/aws/new-thing", False),
+    ("https://corporate.walmart.com/news/2026/x", False),
+    ("https://aboutamazon.com/news", False),
+])
+def test_retailer_blocklist(url, blocked):
+    assert is_noise(url) is blocked
+    assert is_noise(url, block_retailers=False) is False
+
+
+def test_extract_links_drops_retailers():
+    html = '<a href="https://www.amazon.com/dp/B1?tag=aff-20">Buy</a> <a href="https://aws.amazon.com/x">AWS</a>'
+    assert [l.url for l in extract_links(html)] == ["https://aws.amazon.com/x"]
+    assert len(extract_links(html, block_retailers=False)) == 2
