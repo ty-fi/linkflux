@@ -1,0 +1,54 @@
+# Example stack: Miniflux + ReactFlux + linkflux sharing one Postgres.
+# Merge the `linkflux` service into your existing compose file.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: miniflux
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-secret}
+      POSTGRES_DB: miniflux
+    volumes:
+      - miniflux-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "miniflux"]
+      interval: 10s
+
+  miniflux:
+    image: miniflux/miniflux:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://miniflux:${DB_PASSWORD:-secret}@db/miniflux?sslmode=disable
+      RUN_MIGRATIONS: "1"
+      CREATE_ADMIN: "1"
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-please}
+
+  reactflux:
+    image: electh/reactflux:latest
+    ports:
+      - "2000:2000"
+
+  linkflux:
+    image: ghcr.io/ty-fi/linkflux:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8081:8000"
+    environment:
+      # Same Postgres as Miniflux; linkflux only writes to its own `linkflux` schema.
+      # For a least-privilege role, see init-linkflux.sql.
+      DATABASE_URL: postgresql://miniflux:${DB_PASSWORD:-secret}@db/miniflux
+      MINIFLUX_URL: http://miniflux:8080
+      MINIFLUX_API_KEY: ${LINKFLUX_MINIFLUX_API_KEY}   # Settings → API Keys
+      WEBHOOK_SECRET: ${LINKFLUX_WEBHOOK_SECRET}       # Settings → Integrations → Webhook
+      SWEEP_INTERVAL_MINUTES: "60"
+      CORS_ORIGINS: http://localhost:2000             # ReactFlux origin, if you add a Links view
+    restart: unless-stopped
+
+volumes:
+  miniflux-db:

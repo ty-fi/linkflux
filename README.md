@@ -1,0 +1,129 @@
+# linkflux
+
+A sidecar for [Miniflux](https://github.com/miniflux/v2) that collects every link cited across your
+feeds and ranks them by how many *independent* feeds point at them. The result shows what your
+sources are collectively talking about.
+
+It runs next to stock `miniflux/miniflux:latest` and needs no fork or patch. It has a small JSON API
+for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a built-in page.
+
+## How it works
+
+```
+                  new_entries webhook (HMAC-signed, near real time)
+  Miniflux  ───────────────────────────────────────────────▶  linkflux  ──▶  Postgres, schema "linkflux"
+            ◀───────────────────────────────────────────────            ──▶  JSON API + web page
+                  GET /v1/entries?after_entry_id=N (sweep)
+```
+
+- **Backfill and sweep.** On startup and every `SWEEP_INTERVAL_MINUTES`, linkflux pages through
+  `/v1/entries` for every entry newer than its stored cursor. The first sweep is the backfill.
+  Later sweeps catch anything the webhook missed (Miniflux doesn't retry failed webhooks).
+- **Webhook.** It verifies `X-Miniflux-Signature` and handles `new_entries` (plus `save_entry`).
+- **Extraction.** Entry HTML is parsed with a real HTML parser (selectolax). It keeps the anchor text
+  and the surrounding paragraph as context.
+- **Normalization.** It resolves relative URLs, lowercases the host, drops `www.`, default ports,
+  credentials, fragments, trailing slashes and tracking parameters (`utm_*`, `fbclid`, `gclid`,
+  `mc_*`, `ref`, …), and sorts the query.
+- **Noise filtering.**
+  - Self-links: the feed's own site and its sub- or parent domains.
+  - Share buttons (`twitter.com/intent`, `facebook.com/sharer`, …).
+  - Image and media files.
+  - Feed plumbing such as feedburner and tracking pixels.
+  - Anything in `BLOCKED_DOMAINS`.
+- **Link-aggregator feeds.** Hacker News, Lobsters, Reddit and link blogs such as Daring Fireball
+  put the cited article in the entry's *own* URL, and the body often holds only a "Comments" link.
+  When an entry's URL is off-site, linkflux counts it as a citation (`INCLUDE_ENTRY_URL`).
+- **Storage.** Results go in a dedicated `linkflux` schema, so Miniflux's migrations never collide
+  with them, and links survive Miniflux's cleanup of old entries. Re-processing an entry replaces
+  its mentions, so ingestion is idempotent.
+
+linkflux reads entries only through the Miniflux API, so its database role needs no access to
+Miniflux's tables.
+
+## Setup
+
+1. **Create an API key** in Miniflux under Settings → API Keys.
+2. **Add the service** to your compose file. See [`deploy/docker-compose.yml`](deploy/docker-compose.yml):
+
+   ```yaml
+   linkflux:
+     image: ghcr.io/ty-fi/linkflux:latest
+     ports: ["8081:8000"]
+     environment:
+       DATABASE_URL: postgresql://miniflux:secret@db/miniflux
+       MINIFLUX_URL: http://miniflux:8080
+       MINIFLUX_API_KEY: ...
+       WEBHOOK_SECRET: ...
+     restart: unless-stopped
+   ```
+
+   For a least-privilege database role, run [`deploy/init-linkflux.sql`](deploy/init-linkflux.sql) once.
+   You can also point `DATABASE_URL` at a separate Postgres.
+3. **Turn on the webhook** in Miniflux under Settings → Integrations → Webhook:
+   - Set the URL to `http://linkflux:8000/webhook`.
+   - Copy the generated secret into `WEBHOOK_SECRET`.
+   - **Set `INTEGRATION_ALLOW_PRIVATE_NETWORKS=1` on the Miniflux container.** Miniflux 2.3 blocks
+     integrations that resolve to private IPs, and a compose service name always does. Without it
+     you'll see `connection to private network is blocked` in the Miniflux logs. The sweep still
+     catches up either way, just not in real time.
+4. Open `http://localhost:8081`.
+
+**Coverage tip.** Feeds that publish only summaries contain few links. Enable "Fetch original
+content" on those feeds so Miniflux stores the full article.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `DATABASE_URL` | *(required)* | Postgres URL. linkflux creates and uses the `linkflux` schema. |
+| `MINIFLUX_URL` | | For example `http://miniflux:8080`. Enables backfill and sweep. |
+| `MINIFLUX_API_KEY` | | Miniflux API key. Links are read from this user's entries. |
+| `WEBHOOK_SECRET` | | Secret from Miniflux's webhook settings. `/webhook` is disabled when unset. |
+| `SWEEP_INTERVAL_MINUTES` | `60` | How often to catch up via the API. |
+| `SWEEP_BATCH_SIZE` | `100` | Entries per API page. |
+| `EXCLUDE_SELF_LINKS` | `true` | Drop links to the feed's own site. |
+| `INCLUDE_ENTRY_URL` | `true` | Count an off-site entry URL as a citation. |
+| `BLOCKED_DOMAINS` | | Comma-separated extra domains to ignore. Subdomains are included. |
+| `CORS_ORIGINS` | | Comma-separated origins allowed to call the API, such as your ReactFlux URL. |
+
+## API
+
+| Endpoint | |
+|---|---|
+| `GET /api/links` | Links ranked by distinct feeds, then mentions. Params: `days` (default 7, `0` = all time), `min_feeds`, `q` (full-text search over anchor text, context, entry title, URL), `domain`, `feed_id`, `limit`, `offset`. |
+| `GET /api/links/{id}` | One link with every entry that cited it, including context snippets. |
+| `GET /api/domains` | Domains ranked by distinct citing feeds. Param: `days`. |
+| `GET /api/stats` | Totals and sweep cursor. |
+| `POST /webhook` | Miniflux webhook receiver. |
+| `GET /healthz` | Liveness and database check. |
+
+Interactive docs are at `/docs`. The API has no authentication, so keep it on your private network
+or behind your reverse proxy's auth.
+
+## CLI
+
+```sh
+docker compose exec linkflux python -m linkflux sweep      # catch up now
+docker compose exec linkflux python -m linkflux reprocess  # re-extract all entries still in Miniflux
+```
+
+Run `reprocess` after upgrading linkflux or changing filters. Links from entries Miniflux has
+already deleted are kept as they were.
+
+## Development
+
+```sh
+docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=pg postgres:17-alpine
+pip install -r requirements-dev.txt        # Python 3.11+
+TEST_DATABASE_URL=postgresql://postgres:pg@localhost/postgres pytest
+```
+
+CI runs the tests on every push. Pushes to `main` and `v*` tags publish a multi-arch image
+(amd64 and arm64) to `ghcr.io/ty-fi/linkflux`.
+
+## Roadmap
+
+- "Links" view inside ReactFlux: a small fork with a route and component that call `/api/links`.
+- Optional title fetching for links whose anchor text is unhelpful.
+- Per-feed boilerplate detection: links a single feed repeats in nearly every post.

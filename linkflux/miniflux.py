@@ -1,0 +1,43 @@
+"""Miniflux integration: REST API client and webhook signature verification."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+
+import httpx
+
+
+def verify_signature(secret: str, body: bytes, signature: str | None) -> bool:
+    """Miniflux signs webhook bodies with hex HMAC-SHA256 in X-Miniflux-Signature."""
+    if not secret or not signature:
+        return False
+    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature.strip().lower())
+
+
+class MinifluxClient:
+    def __init__(self, base_url: str, api_key: str, *, timeout: float = 30.0, transport=None):
+        self._client = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"),
+            headers={"X-Auth-Token": api_key, "User-Agent": "linkflux"},
+            timeout=timeout,
+            transport=transport,
+        )
+
+    async def entries_after(self, after_entry_id: int, limit: int = 100) -> list[dict]:
+        """Entries (any status) with id > after_entry_id, oldest first."""
+        resp = await self._client.get(
+            "/v1/entries",
+            params={
+                "after_entry_id": after_entry_id,
+                "order": "id",
+                "direction": "asc",
+                "limit": limit,
+            },
+        )
+        resp.raise_for_status()
+        return resp.json().get("entries") or []
+
+    async def aclose(self) -> None:
+        await self._client.aclose()

@@ -1,0 +1,11 @@
+[project]
+name = "linkflux"
+version = "0.1.0"
+description = "Sidecar for Miniflux that aggregates the links cited across your RSS feeds"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

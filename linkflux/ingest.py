@@ -1,0 +1,101 @@
+"""Turn Miniflux entries into stored links, from webhooks or the API sweep."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+
+from psycopg_pool import AsyncConnectionPool
+
+from . import db
+from .config import Settings
+from .extract import entry_url_link, extract_links, host_of
+from .miniflux import MinifluxClient
+
+log = logging.getLogger("linkflux")
+
+CURSOR_KEY = "last_entry_id"
+
+
+def _parse_time(value: str | None) -> datetime:
+    if value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.year > 1970:
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc)
+
+
+async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dict, feed: dict | None) -> int:
+    """Extract and store links for one entry. Returns the number of links stored."""
+    feed = feed or entry.get("feed") or {}
+    entry_url = entry.get("url") or ""
+    # The feed's own site (or, failing that, the entry's host) counts as "self".
+    site_host = host_of(feed.get("site_url"))
+    self_hosts = {site_host} if site_host else {host_of(entry_url)}
+    links = extract_links(
+        entry.get("content"),
+        base_url=entry_url or feed.get("site_url"),
+        self_hosts=self_hosts,
+        blocked_domains=settings.blocked_domains,
+        exclude_self=settings.exclude_self_links,
+    )
+    if settings.include_entry_url and site_host:
+        own = entry_url_link(entry_url, entry.get("title"), {site_host}, settings.blocked_domains)
+        if own is not None and own.url not in {link.url for link in links}:
+            links.insert(0, own)
+    await db.replace_entry_links(
+        pool,
+        entry_id=int(entry["id"]),
+        feed_id=int(entry.get("feed_id") or feed.get("id") or 0),
+        feed_title=feed.get("title") or "",
+        entry_title=entry.get("title") or "",
+        entry_url=entry_url,
+        published_at=_parse_time(entry.get("published_at") or entry.get("created_at")),
+        links=links,
+    )
+    return len(links)
+
+
+async def ingest_entries(pool: AsyncConnectionPool, settings: Settings, pairs: list[tuple[dict, dict | None]]) -> int:
+    total = 0
+    for entry, feed in pairs:
+        try:
+            total += await ingest_entry(pool, settings, entry, feed)
+        except Exception:
+            log.exception("failed to ingest entry %s", entry.get("id"))
+    return total
+
+
+async def sweep(pool: AsyncConnectionPool, client: MinifluxClient, settings: Settings) -> dict:
+    """Process every entry newer than the stored cursor. The first run is the backfill."""
+    cursor = int(await db.get_state(pool, CURSOR_KEY, "0") or 0)
+    entries_seen = links_stored = 0
+    while True:
+        entries = await client.entries_after(cursor, settings.sweep_batch_size)
+        if not entries:
+            break
+        links_stored += await ingest_entries(pool, settings, [(e, e.get("feed")) for e in entries])
+        entries_seen += len(entries)
+        cursor = max(int(e["id"]) for e in entries)
+        await db.set_state(pool, CURSOR_KEY, str(cursor))
+    await db.set_state(pool, "last_sweep_at", db.utcnow_iso())
+    result = {"entries": entries_seen, "links": links_stored, "cursor": cursor}
+    log.info("sweep complete: %s", result)
+    return result
+
+
+async def sweep_forever(pool: AsyncConnectionPool, client: MinifluxClient, settings: Settings, lock: asyncio.Lock) -> None:
+    interval = max(settings.sweep_interval_minutes, 1) * 60
+    while True:
+        try:
+            async with lock:
+                await sweep(pool, client, settings)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("sweep failed; retrying in %ss", interval)
+        await asyncio.sleep(interval)

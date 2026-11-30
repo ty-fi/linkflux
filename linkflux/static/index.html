@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>linkflux</title>
+<style>
+  :root {
+    --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4;
+    --card: #ffffff; --accent: #2563eb; --chip: #eff6ff; --chip-fg: #1d4ed8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0a09; --fg: #e7e5e4; --muted: #a8a29e; --line: #292524;
+      --card: #1c1917; --accent: #60a5fa; --chip: #172554; --chip-fg: #bfdbfe;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  #stats { color: var(--muted); font-size: 13px; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
+  input, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
+                  border-radius: 6px; padding: 6px 10px; }
+  input[type=search] { flex: 1 1 220px; min-width: 0; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li.link { border-bottom: 1px solid var(--line); padding: 12px 0; display: grid;
+            grid-template-columns: 2.5em 1fr; gap: 0 8px; }
+  .rank { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; padding-top: 1px; }
+  .title { font-weight: 600; color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
+  .title:hover { color: var(--accent); }
+  .meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  .chip { background: var(--chip); color: var(--chip-fg); border-radius: 999px; padding: 0 8px; font-weight: 600; }
+  button.more, a.dom { background: none; border: 0; padding: 0; font: inherit; color: var(--muted);
+                       cursor: pointer; text-decoration: underline dotted; }
+  .mentions { grid-column: 2; margin-top: 8px; font-size: 14px; }
+  .mention { padding: 6px 0 6px 12px; border-left: 2px solid var(--line); margin-bottom: 6px; }
+  .mention a { color: var(--accent); text-decoration: none; }
+  .ctx { color: var(--muted); font-size: 13px; }
+  .empty { color: var(--muted); padding: 32px 0; text-align: center; }
+  #pager { margin-top: 16px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>linkflux</h1>
+    <span id="stats"></span>
+  </header>
+  <form id="filters">
+    <input type="search" name="q" placeholder="Search anchor text, context, titles, URLs">
+    <input type="text" name="domain" placeholder="domain" size="14">
+    <select name="days">
+      <option value="1">Last day</option>
+      <option value="7" selected>Last 7 days</option>
+      <option value="30">Last 30 days</option>
+      <option value="365">Last year</option>
+      <option value="0">All time</option>
+    </select>
+    <select name="min_feeds">
+      <option value="1">Any feed</option>
+      <option value="2">2+ feeds</option>
+      <option value="3">3+ feeds</option>
+      <option value="5">5+ feeds</option>
+    </select>
+  </form>
+  <ol id="links"></ol>
+  <div id="pager"></div>
+</main>
+<script>
+const PAGE = 50;
+const form = document.getElementById("filters");
+const list = document.getElementById("links");
+const pager = document.getElementById("pager");
+let offset = 0;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ago = (iso) => {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 3600) return Math.max(1, Math.round(s / 60)) + "m ago";
+  if (s < 86400) return Math.round(s / 3600) + "h ago";
+  return Math.round(s / 86400) + "d ago";
+};
+
+function params() {
+  const p = new URLSearchParams();
+  for (const [k, v] of new FormData(form)) if (v) p.set(k, v);
+  return p;
+}
+
+async function load(append = false) {
+  if (!append) offset = 0;
+  const p = params();
+  p.set("limit", PAGE); p.set("offset", offset);
+  history.replaceState(null, "", "?" + params());
+  const rows = await (await fetch("api/links?" + p)).json();
+  if (!append) list.innerHTML = "";
+  if (!rows.length && !append) list.innerHTML = '<li class="empty">No links match yet.</li>';
+  rows.forEach((r, i) => list.insertAdjacentHTML("beforeend", `
+    <li class="link" data-id="${r.id}">
+      <span class="rank">${offset + i + 1}.</span>
+      <div>
+        <a class="title" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url)}</a>
+        <div class="meta">
+          <span class="chip" title="${esc((r.feed_titles || []).join(", "))}">${r.feeds} feed${r.feeds === 1 ? "" : "s"}</span>
+          <a class="dom" data-domain="${esc(r.domain)}">${esc(r.domain)}</a>
+          <span>${r.mentions} mention${r.mentions === 1 ? "" : "s"}</span>
+          <span>${ago(r.last_seen)}</span>
+          <button class="more" type="button">cited by…</button>
+        </div>
+      </div>
+    </li>`));
+  pager.innerHTML = rows.length === PAGE ? '<button class="more" type="button" id="next">Load more</button>' : "";
+}
+
+list.addEventListener("click", async (ev) => {
+  const dom = ev.target.closest("a.dom");
+  if (dom) { form.domain.value = dom.dataset.domain; return load(); }
+  const btn = ev.target.closest("button.more");
+  if (!btn) return;
+  const li = btn.closest("li.link");
+  const open = li.querySelector(".mentions");
+  if (open) return open.remove();
+  const d = await (await fetch("api/links/" + li.dataset.id)).json();
+  li.insertAdjacentHTML("beforeend", `<div class="mentions">${d.mentions.map((m) => `
+    <div class="mention">
+      <a href="${esc(m.entry_url)}" target="_blank" rel="noopener noreferrer">${esc(m.entry_title || m.entry_url)}</a>
+      <span class="ctx"> — ${esc(m.feed_title)}, ${ago(m.published_at)}</span>
+      ${m.context ? `<div class="ctx">${esc(m.context)}</div>` : ""}
+    </div>`).join("")}</div>`);
+});
+
+pager.addEventListener("click", (ev) => {
+  if (ev.target.id === "next") { offset += PAGE; load(true); }
+});
+
+let timer;
+form.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 250); });
+form.addEventListener("submit", (ev) => { ev.preventDefault(); load(); });
+
+for (const [k, v] of new URLSearchParams(location.search)) if (form.elements[k]) form.elements[k].value = v;
+fetch("api/stats").then((r) => r.json()).then((s) => {
+  document.getElementById("stats").textContent =
+    `${s.links.toLocaleString()} links · ${s.feeds} feeds · ${s.entries.toLocaleString()} entries`;
+});
+load();
+</script>
+</body>
+</html>
