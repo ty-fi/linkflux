@@ -162,7 +162,7 @@ is set.
 
 | Endpoint | |
 |---|---|
-| `GET /api/links` | Links ranked by distinct feeds, then mentions. Params: `days` (default 7, `0` = everything retained), `min_feeds`, `q` (full-text search over anchor text, context, entry title, URL, page title), `domain`, `feed_id`, `category_id` (folder), `limit`, `offset`. Each row includes `title` (page title, else the most common anchor text) and `preview_image` / `preview_description` / `preview_site` when fetched. |
+| `GET /api/links` | Links ranked by distinct feeds, then mentions. Params: `days` (default 7, `0` = everything retained), `min_feeds`, `q` (full-text search over anchor text, context, entry title, URL, page title), `domain`, `feed_id`, `category_id` (folder), `sort` (`feeds` default, `mentions`, `recent`), `limit`, `offset`. Each row includes `title` (page title, else the most common anchor text) and `preview_image` / `preview_description` / `preview_site` when fetched. |
 | `GET /api/links/{id}` | One link with every entry that cited it, including context snippets. |
 | `GET /api/categories` | Folders, for the folder filter. |
 | `GET /api/domains` | Domains ranked by distinct citing feeds. Param: `days`. |

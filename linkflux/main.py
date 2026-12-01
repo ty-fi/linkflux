@@ -114,12 +114,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         domain: str | None = None,
         feed_id: int | None = None,
         category_id: int | None = Query(None, description="Miniflux category (folder) id"),
+        sort: str = Query("feeds", pattern="^(feeds|mentions|recent)$",
+                          description="feeds = most distinct feeds, mentions = most mentions, recent = latest citation"),
         limit: int = Query(50, ge=1, le=500),
         offset: int = Query(0, ge=0),
     ):
         rows = await db.top_links(
             request.app.state.pool, days=days, min_feeds=min_feeds, q=q, domain=domain,
-            feed_id=feed_id, category_id=category_id, limit=limit, offset=offset,
+            feed_id=feed_id, category_id=category_id, sort=sort, limit=limit, offset=offset,
         )
         for row in rows:
             row["image_url"] = image_url(row)

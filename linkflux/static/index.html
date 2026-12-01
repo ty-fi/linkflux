@@ -30,7 +30,7 @@
   form { display: flex; flex-wrap: wrap; gap: 8px; }
   input, select, button.btn { font: inherit; font-size: 14px; color: inherit; background: var(--field);
                               border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
-  input[type=search] { flex: 1 1 200px; min-width: 0; }
+  input[type=search] { flex: 1 1 150px; min-width: 0; }
   select { cursor: pointer; }
   .active-filter { font-size: 14px; color: var(--muted); margin: 12px 0 0; }
   .active-filter button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0;
@@ -74,6 +74,9 @@
 
   @media (max-width: 560px) {
     main { padding-top: 20px; }
+    form { display: grid; grid-template-columns: 1fr 1fr; }
+    form input[type=search] { grid-column: 1 / -1; }
+    form select { width: 100%; min-width: 0; }
     .thumb { width: 76px; }
     .desc { -webkit-line-clamp: 1; }
   }
@@ -99,6 +102,11 @@
       <option value="2">2+ feeds</option>
       <option value="3">3+ feeds</option>
       <option value="5">5+ feeds</option>
+    </select>
+    <select name="sort" aria-label="Sort by">
+      <option value="feeds">Most feeds</option>
+      <option value="mentions">Most mentions</option>
+      <option value="recent">Most recent</option>
     </select>
     <input type="hidden" name="domain">
   </form>
@@ -210,17 +218,25 @@ async function loadFolders() {
 }
 
 // Only offer time windows the database actually keeps.
-fetch("api/stats").then((r) => r.json()).then((s) => {
-  const keep = s.retention_days || 0;
+async function loadStats() {
+  const keep = (await (await fetch("api/stats")).json()).retention_days || 0;
   if (keep > 0) for (const opt of [...form.days.options]) {
     const v = Number(opt.value);
-    if (v === 0) opt.textContent = `Last ${keep} days`;  // "everything kept" is the retention window
-    else if (v >= keep) opt.remove();
+    if (v === 0 || v > keep) opt.remove();
   }
-}).catch(() => {});
+}
 
-loadFolders().catch(() => {}).finally(() => {
-  for (const [k, v] of new URLSearchParams(location.search)) if (form.elements[k]) form.elements[k].value = v;
+// Trim the options first, then apply the URL, so a bookmarked value never lands on a removed option.
+Promise.allSettled([loadFolders(), loadStats()]).then(() => {
+  for (const [k, v] of new URLSearchParams(location.search)) {
+    const el = form.elements[k];
+    if (!el) continue;
+    el.value = v;
+    if (el.tagName === "SELECT" && el.value !== v) {
+      // e.g. days=0 or days=365 with 30-day retention: use the longest window kept.
+      el.selectedIndex = k === "days" ? el.options.length - 1 : 0;
+    }
+  }
   load();
 });
 </script>

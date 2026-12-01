@@ -71,6 +71,7 @@ async def test_ingest_is_idempotent_and_ranks_by_feeds(pool, settings):
     assert rows[0]["feeds"] == 2 and rows[0]["mentions"] == 2
     assert rows[0]["title"] == "Big story"
     assert rows[0]["feed_titles"] == ["Blog A", "Blog B"]  # distinct, earliest citer first
+    assert [r["url"] for r in await db.top_links(pool, days=0, sort="recent")][0] == "https://shared.example/story"
     assert (await db.top_links(pool, days=0, min_feeds=2))[0]["url"] == "https://shared.example/story"
     assert [r["url"] for r in await db.top_links(pool, days=0, q="thing")] == ["https://only-a.example/"]
     assert len(await db.top_links(pool, days=0, domain="shared.example")) == 1
@@ -250,6 +251,19 @@ def test_image_proxy(settings, monkeypatch):
         assert client.get("/api/links/999999/image").status_code == 404
 
 
+async def test_sort_orders(pool, settings):
+    # a: 2 feeds, 2 mentions, oldest.  b: 1 feed, 3 mentions.  c: 1 feed, 1 mention, newest.
+    await ingest_entry(pool, settings, entry(1, 1, '<a href="https://a.example/">a</a>', published=days_ago(5)), FEED_A)
+    await ingest_entry(pool, settings, entry(2, 2, '<a href="https://a.example/">a</a>', url="https://blog-b.example/2", published=days_ago(5)), FEED_B)
+    for i in (3, 4, 5):
+        await ingest_entry(pool, settings, entry(i, 1, '<a href="https://b.example/">b</a>', published=days_ago(3)), FEED_A)
+    await ingest_entry(pool, settings, entry(6, 1, '<a href="https://c.example/">c</a>', published=days_ago(1)), FEED_A)
+    order = lambda rows: [r["url"].split("//")[1][0] for r in rows]
+    assert order(await db.top_links(pool, days=0)) == ["a", "b", "c"]
+    assert order(await db.top_links(pool, days=0, sort="mentions")) == ["b", "a", "c"]
+    assert order(await db.top_links(pool, days=0, sort="recent")) == ["c", "b", "a"]
+
+
 def test_webhook_and_api(settings):
     payload = {
         "event_type": "new_entries",
@@ -276,6 +290,8 @@ def test_webhook_and_api(settings):
         assert client.get("/api/links/999999").status_code == 404
         assert client.get("/api/domains", params={"days": 0}).json()[0]["domain"] == "news.example"
         assert client.get("/api/categories").json() == []
+        assert client.get("/api/links", params={"sort": "bogus"}).status_code == 422
+        assert client.get("/api/links", params={"sort": "recent", "days": 0}).status_code == 200
         assert client.get("/api/stats").json()["retention_days"] == 30
         assert "linkflux" in client.get("/").text
 

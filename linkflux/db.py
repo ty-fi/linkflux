@@ -251,6 +251,14 @@ async def prune_orphans(pool: AsyncConnectionPool) -> int:
         return cur.rowcount
 
 
+# Whitelisted ORDER BY clauses for top_links; each ends with a unique tiebreak.
+SORTS = {
+    "feeds": "feeds DESC, mentions DESC, last_seen DESC, l.id DESC",
+    "mentions": "mentions DESC, feeds DESC, last_seen DESC, l.id DESC",
+    "recent": "last_seen DESC, feeds DESC, l.id DESC",
+}
+
+
 async def top_links(
     pool: AsyncConnectionPool,
     *,
@@ -260,6 +268,7 @@ async def top_links(
     domain: str | None = None,
     feed_id: int | None = None,
     category_id: int | None = None,
+    sort: str = "feeds",
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict]:
@@ -288,9 +297,9 @@ async def top_links(
                OR l.preview_title ILIKE '%%' || %(q)s || '%%')
         GROUP BY l.id
         HAVING count(DISTINCT m.feed_id) >= %(min_feeds)s
-        ORDER BY feeds DESC, mentions DESC, last_seen DESC, l.id DESC
+        ORDER BY {order}
         LIMIT %(limit)s OFFSET %(offset)s
-    """
+    """.replace("{order}", SORTS[sort])
     params = {
         "days": days, "min_feeds": min_feeds, "q": q or None, "domain": (domain or "").lower() or None,
         "feed_id": feed_id, "category_id": category_id, "limit": limit, "offset": offset, "generic": list(GENERIC_ANCHORS),
