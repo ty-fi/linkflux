@@ -96,3 +96,17 @@ async def test_proxy_setting_builds_clients():
     for proxy in ("http://gluetun:8888", "socks5://tor:9050"):
         async with make_client(proxy=proxy):
             pass
+
+
+def test_sweep_error_messages_are_actionable():
+    from linkflux.config import Settings
+    from linkflux.ingest import describe_sweep_error
+
+    s = Settings(database_url="x", miniflux_url="http://miniflux:8080", miniflux_api_key="k")
+    req = httpx.Request("GET", "http://miniflux:8080/v1/feeds")
+    assert "MINIFLUX_URL" in describe_sweep_error(httpx.ConnectError("Name or service not known", request=req), s)
+    unauthorized = httpx.HTTPStatusError("401", request=req, response=httpx.Response(401, request=req))
+    assert "MINIFLUX_API_KEY" in describe_sweep_error(unauthorized, s)
+    missing = httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
+    assert "BASE_URL" in describe_sweep_error(missing, s)
+    assert describe_sweep_error(ValueError("boom"), s) is None

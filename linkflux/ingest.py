@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from . import db
@@ -138,14 +139,42 @@ async def prune_forever(pool: AsyncConnectionPool, settings: Settings) -> None:
         await asyncio.sleep(3600)
 
 
+def describe_sweep_error(exc: Exception, settings: Settings) -> str | None:
+    """A one-line, actionable explanation for common Miniflux connection problems (None if unknown)."""
+    url = settings.miniflux_url
+    if isinstance(exc, httpx.ConnectError):
+        return (f"can't reach Miniflux at {url} ({exc}). Check MINIFLUX_URL: a container name only works "
+                "if linkflux shares Miniflux's Docker network; otherwise use the host's IP and Miniflux's port")
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Miniflux at {url} didn't respond in time ({type(exc).__name__})"
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code in (401, 403):
+            return f"Miniflux rejected MINIFLUX_API_KEY (HTTP {code}). Create a new key in Settings → API Keys"
+        if code == 404:
+            return (f"{exc.request.url} returned 404. If Miniflux runs under a path (BASE_URL), "
+                    "include it in MINIFLUX_URL")
+        return f"Miniflux returned HTTP {code} for {exc.request.url}"
+    return None
+
+
 async def sweep_forever(pool: AsyncConnectionPool, client: MinifluxClient, settings: Settings, lock: asyncio.Lock) -> None:
     interval = max(settings.sweep_interval_minutes, 1) * 60
+    retry = 30  # after a failure, retry quickly (30s, 60s, 120s, ...) up to the normal interval
     while True:
         try:
             async with lock:
                 await sweep(pool, client, settings)
+            retry = 30
+            delay = interval
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.exception("sweep failed; retrying in %ss", interval)
-        await asyncio.sleep(interval)
+        except Exception as exc:
+            delay = min(retry, interval)
+            retry *= 2
+            reason = describe_sweep_error(exc, settings)
+            if reason:
+                log.error("sweep failed: %s. Retrying in %ss", reason, delay)
+            else:
+                log.exception("sweep failed; retrying in %ss", delay)
+        await asyncio.sleep(delay)

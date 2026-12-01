@@ -83,6 +83,12 @@ Miniflux's tables.
    You can also point `DATABASE_URL` at a separate Postgres.
 3. Open `http://localhost:8081`. The first sweep backfills the last 30 days within a minute or two.
 
+**`MINIFLUX_URL` and Docker networks.** `http://miniflux:8080` only works when linkflux is in the same
+compose project (or Docker network) as Miniflux. If you deploy linkflux separately (for example as
+its own Synology Container Manager project), use the host's address and Miniflux's published port
+instead, such as `http://192.168.1.10:8080`. If it can't connect, the log says so and linkflux
+retries within a minute.
+
 **Optional: instant updates via webhook.** If you want new posts in linkflux the moment Miniflux
 fetches them, rather than within `SWEEP_INTERVAL_MINUTES`:
 
