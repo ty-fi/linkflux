@@ -43,7 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         enricher = (asyncio.create_task(enrich_forever(app.state.pool, settings, app.state.http))
                     if settings.fetch_previews else None)
         if not settings.webhook_secret:
-            log.warning("WEBHOOK_SECRET not set: /webhook is disabled")
+            log.info("WEBHOOK_SECRET not set: webhook disabled, relying on the sweep")
         try:
             yield
         finally:

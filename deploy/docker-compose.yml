@@ -45,8 +45,11 @@ services:
       DATABASE_URL: postgresql://miniflux:${DB_PASSWORD:-secret}@db/miniflux
       MINIFLUX_URL: http://miniflux:8080
       MINIFLUX_API_KEY: ${LINKFLUX_MINIFLUX_API_KEY}   # Settings → API Keys
-      WEBHOOK_SECRET: ${LINKFLUX_WEBHOOK_SECRET}       # Settings → Integrations → Webhook
-      SWEEP_INTERVAL_MINUTES: "60"
+      SWEEP_INTERVAL_MINUTES: "10"                     # how often to check Miniflux for new posts
+      # Optional instant updates: set Miniflux's webhook (Settings → Integrations) to
+      # http://linkflux:8000/webhook, copy its secret here, and add
+      # INTEGRATION_ALLOW_PRIVATE_NETWORKS: "1" to the miniflux service.
+      # WEBHOOK_SECRET: ${LINKFLUX_WEBHOOK_SECRET}
       CORS_ORIGINS: http://localhost:2000             # ReactFlux origin, if you add a Links view
     restart: unless-stopped
 

@@ -10,16 +10,19 @@ for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a b
 ## How it works
 
 ```
-                  new_entries webhook (HMAC-signed, near real time)
-  Miniflux  ───────────────────────────────────────────────▶  linkflux  ──▶  Postgres, schema "linkflux"
-            ◀───────────────────────────────────────────────            ──▶  JSON API + web page
-                  GET /v1/entries?after_entry_id=N (sweep)
+                  GET /v1/entries?after_entry_id=N  (sweep, every 10 min)
+  Miniflux  ◀───────────────────────────────────────────────  linkflux  ──▶  Postgres, schema "linkflux"
+            ───────────────────────────────────────────────▶            ──▶  JSON API + web page
+                  new_entries webhook  (optional, instant)
 ```
 
-- **Backfill and sweep.** On startup and every `SWEEP_INTERVAL_MINUTES`, linkflux pages through
-  `/v1/entries` for every entry newer than its stored cursor. The first sweep is the backfill.
-  Later sweeps catch anything the webhook missed (Miniflux doesn't retry failed webhooks).
-- **Webhook.** It verifies `X-Miniflux-Signature` and handles `new_entries` (plus `save_entry`).
+- **Backfill and sweep.** On startup and every `SWEEP_INTERVAL_MINUTES` (default 10), linkflux asks
+  the Miniflux API for every entry newer than the last one it processed. The first sweep is the
+  backfill. The sweep alone keeps linkflux complete.
+- **Webhook (optional).** Miniflux can push new entries the moment it fetches them. Miniflux itself
+  only polls feeds periodically, so this saves at most one sweep interval. Miniflux doesn't retry
+  failed deliveries, which is fine because the sweep catches anything missed. linkflux verifies
+  `X-Miniflux-Signature` and handles `new_entries` and `save_entry`.
 - **Extraction.** Entry HTML is parsed with a real HTML parser (selectolax). It keeps the anchor text
   and the surrounding paragraph as context.
 - **Normalization.** It resolves relative URLs, lowercases the host, drops `www.`, default ports,
@@ -73,20 +76,22 @@ Miniflux's tables.
        DATABASE_URL: postgresql://miniflux:secret@db/miniflux
        MINIFLUX_URL: http://miniflux:8080
        MINIFLUX_API_KEY: ...
-       WEBHOOK_SECRET: ...
      restart: unless-stopped
    ```
 
    For a least-privilege database role, run [`deploy/init-linkflux.sql`](deploy/init-linkflux.sql) once.
    You can also point `DATABASE_URL` at a separate Postgres.
-3. **Turn on the webhook** in Miniflux under Settings → Integrations → Webhook:
-   - Set the URL to `http://linkflux:8000/webhook`.
-   - Copy the generated secret into `WEBHOOK_SECRET`.
-   - **Set `INTEGRATION_ALLOW_PRIVATE_NETWORKS=1` on the Miniflux container.** Miniflux 2.3 blocks
-     integrations that resolve to private IPs, and a compose service name always does. Without it
-     you'll see `connection to private network is blocked` in the Miniflux logs. The sweep still
-     catches up either way, just not in real time.
-4. Open `http://localhost:8081`.
+3. Open `http://localhost:8081`. The first sweep backfills the last 30 days within a minute or two.
+
+**Optional: instant updates via webhook.** If you want new posts in linkflux the moment Miniflux
+fetches them, rather than within `SWEEP_INTERVAL_MINUTES`:
+
+1. In Miniflux, go to Settings → Integrations → Webhook and set the URL to
+   `http://linkflux:8000/webhook`.
+2. Copy the generated secret into linkflux's `WEBHOOK_SECRET`.
+3. Set `INTEGRATION_ALLOW_PRIVATE_NETWORKS=1` on the Miniflux container. Miniflux 2.3 blocks
+   integrations that resolve to private IPs, and a compose service name always does. Without it
+   you'll see `connection to private network is blocked` in the Miniflux logs.
 
 **Coverage tip.** Feeds that publish only summaries contain few links. Enable "Fetch original
 content" on those feeds so Miniflux stores the full article.
@@ -132,8 +137,8 @@ is set.
 | `DATABASE_URL` | *(required)* | Postgres URL. linkflux creates and uses the `linkflux` schema. |
 | `MINIFLUX_URL` | | For example `http://miniflux:8080`. Enables backfill and sweep. |
 | `MINIFLUX_API_KEY` | | Miniflux API key. Links are read from this user's entries. |
-| `WEBHOOK_SECRET` | | Secret from Miniflux's webhook settings. `/webhook` is disabled when unset. |
-| `SWEEP_INTERVAL_MINUTES` | `60` | How often to catch up via the API. |
+| `SWEEP_INTERVAL_MINUTES` | `10` | How often to check Miniflux for new entries. |
+| `WEBHOOK_SECRET` | | Optional. Secret from Miniflux's webhook settings; `/webhook` is disabled when unset. |
 | `SWEEP_BATCH_SIZE` | `100` | Entries per API page. |
 | `EXCLUDE_SELF_LINKS` | `true` | Drop links to the feed's own site. |
 | `INCLUDE_ENTRY_URL` | `true` | Count an off-site entry URL as a citation. |
@@ -156,7 +161,7 @@ is set.
 | `GET /api/categories` | Folders, for the folder filter. |
 | `GET /api/domains` | Domains ranked by distinct citing feeds. Param: `days`. |
 | `GET /api/stats` | Totals and sweep cursor. |
-| `POST /webhook` | Miniflux webhook receiver. |
+| `POST /webhook` | Optional Miniflux webhook receiver. |
 | `GET /healthz` | Liveness and database check. |
 
 Interactive docs are at `/docs`. The API has no authentication, so keep it on your private network

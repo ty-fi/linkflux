@@ -32,7 +32,7 @@ class Settings:
     miniflux_url: str | None = None
     miniflux_api_key: str | None = None
     webhook_secret: str | None = None
-    sweep_interval_minutes: int = 60
+    sweep_interval_minutes: int = 10
     sweep_batch_size: int = 100
     exclude_self_links: bool = True
     include_entry_url: bool = True
@@ -72,7 +72,7 @@ class Settings:
             miniflux_url=(_str("MINIFLUX_URL") or "").rstrip("/") or None,
             miniflux_api_key=_str("MINIFLUX_API_KEY"),
             webhook_secret=_str("WEBHOOK_SECRET"),
-            sweep_interval_minutes=_int("SWEEP_INTERVAL_MINUTES", 60),
+            sweep_interval_minutes=_int("SWEEP_INTERVAL_MINUTES", 10),
             sweep_batch_size=_int("SWEEP_BATCH_SIZE", 100),
             exclude_self_links=_bool("EXCLUDE_SELF_LINKS", True),
             include_entry_url=_bool("INCLUDE_ENTRY_URL", True),
