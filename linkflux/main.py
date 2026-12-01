@@ -69,10 +69,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return f"api/links/{row['id']}/image" if settings.proxy_images else row["preview_image"]
 
     index_html = resources.files("linkflux").joinpath("static/index.html").read_text()
+    feeds_html = resources.files("linkflux").joinpath("static/feeds.html").read_text()
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def index():
         return index_html
+
+    @app.get("/feeds", response_class=HTMLResponse, include_in_schema=False)
+    async def feeds_page():
+        return feeds_html
 
     @app.get("/healthz")
     async def healthz(request: Request):
@@ -161,6 +166,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/domains")
     async def api_domains(request: Request, days: int = Query(7, ge=0, le=3650), limit: int = Query(50, ge=1, le=500)):
         return await db.top_domains(request.app.state.pool, days=days, limit=limit)
+
+    @app.get("/api/feeds")
+    async def api_feeds(request: Request, days: int = Query(30, ge=0, le=3650, description="Look-back window; 0 = all retained")):
+        """Per-feed coverage: entries seen, content size and links per entry, with a status.
+
+        status is one of needs_original_content (entries look like summaries; turn on Miniflux's
+        "Fetch original content"), quiet (no entries in the window), ok, fetching_original (already on),
+        or disabled.
+        """
+        return await db.feed_coverage(request.app.state.pool, days=days)
 
     @app.get("/api/categories")
     async def api_categories(request: Request):

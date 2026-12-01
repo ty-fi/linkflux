@@ -33,10 +33,21 @@ for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a b
   - Share buttons (`twitter.com/intent`, `facebook.com/sharer`, …).
   - Image and media files.
   - Feed plumbing such as feedburner and tracking pixels.
+  - Email click-trackers (Mailchimp `list-manage.com`, `click.…`/`email.…` tracking subdomains,
+    `substack.com/redirect/…`). Each carries a per-reader token, so they can never match across feeds.
   - Online stores (Amazon, Walmart, Best Buy, …) and affiliate redirectors (Skimlinks, CJ, Impact, …),
     on by default (`BLOCK_RETAILERS`). Store domains match exactly, so `aws.amazon.com` or
     `corporate.walmart.com` still count.
   - Anything in `BLOCKED_DOMAINS`.
+  - **Per-feed boilerplate**, learned from your data: a link a feed repeats with the same surrounding
+    text in 3+ entries (newsletter footers, podcast promos, sponsor lists) stops counting for that
+    feed. Genuine repeat citations have different context each time and still count.
+  - **A feed's real home**: when at least 80% of a feed's entries (5 or more) live on one host that
+    isn't its `site_url` (a feed proxy, an old domain), links to that host count as self-links.
+    Link-aggregator feeds have entries on many hosts, so they're unaffected.
+
+  The last two are recomputed after every sweep. Hidden mentions stay stored, so they reappear if a
+  feed changes.
 
   When the filters change (a linkflux upgrade or a change to these settings), linkflux purges
   newly blocked links on startup and re-extracts every entry still in Miniflux.
@@ -62,6 +73,14 @@ for frontends such as [ReactFlux](https://github.com/electh/ReactFlux), plus a b
 
 linkflux reads entries only through the Miniflux API, so its database role needs no access to
 Miniflux's tables.
+
+## Which feeds need "Fetch original content"?
+
+Many feeds send only a summary, so their links never reach linkflux. The **Feeds** page (`/feeds`)
+lists every feed with how many entries it published, their typical length and links per entry.
+Feeds whose entries are usually under 1,000 characters of text are flagged: turn on Miniflux's
+"Fetch original content" for them (feed settings → *Fetch original content*). Paywalled feeds stay
+short even then, unless Miniflux has your subscriber cookies.
 
 ## Setup
 
@@ -165,6 +184,7 @@ is set.
 | `GET /api/links` | Links ranked by distinct feeds, then mentions. Params: `days` (default 7, `0` = everything retained), `min_feeds`, `q` (full-text search over anchor text, context, entry title, URL, page title), `domain`, `feed_id`, `category_id` (folder), `sort` (`feeds` default, `mentions`, `recent`), `limit`, `offset`. Each row includes `title` (page title, else the most common anchor text) and `preview_image` / `preview_description` / `preview_site` when fetched. |
 | `GET /api/links/{id}` | One link with every entry that cited it, including context snippets. |
 | `GET /api/categories` | Folders, for the folder filter. |
+| `GET /api/feeds` | Per-feed coverage: entries, median content length, links per entry, Miniflux's `crawler` flag, and a `status` (`needs_original_content`, `quiet`, `ok`, `fetching_original`, `disabled`). Param: `days` (default 30). Also shown at `/feeds`. |
 | `GET /api/domains` | Domains ranked by distinct citing feeds. Param: `days`. |
 | `GET /api/stats` | Totals and sweep cursor. |
 | `POST /webhook` | Optional Miniflux webhook receiver. |

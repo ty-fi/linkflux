@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>linkflux · feeds</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6a66; --line: #e4e3df;
+    --field: #ffffff; --accent: #b4451f; --tint: #f1ede8;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --fg: #e9e8e4; --muted: #9c9a94; --line: #2c2b29;
+      --field: #1f1f1d; --accent: #e3825f; --tint: #24211f;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 16px 72px; }
+  header { display: flex; align-items: baseline; gap: 16px; margin: 0 0 16px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  nav a { color: var(--muted); font-size: 14px; }
+  nav a:hover { color: var(--accent); }
+  a { color: inherit; text-decoration: none; }
+  select { font: inherit; font-size: 14px; color: inherit; background: var(--field);
+           border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  h2 { font-size: 14px; font-weight: 600; margin: 28px 0 4px; }
+  h2 + p { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { padding: 12px 0; border-top: 1px solid var(--line); }
+  .title { font-weight: 600; overflow-wrap: anywhere; }
+  a.title:hover { color: var(--accent); }
+  .meta { color: var(--muted); font-size: 14px; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .note { color: var(--muted); padding: 40px 0; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Feeds</h1>
+    <nav><a href="./">← Links</a></nav>
+  </header>
+  <select id="days" aria-label="Time window">
+    <option value="7">Last 7 days</option>
+    <option value="30" selected>Last 30 days</option>
+    <option value="0">Everything kept</option>
+  </select>
+  <div id="out" aria-live="polite"></div>
+</main>
+<script>
+const GROUPS = [
+  ["needs_original_content", "Turn on “Fetch original content”",
+   "Entries are short, so these feeds probably send summaries. Enable it in Miniflux under the feed’s settings."],
+  ["quiet", "No entries", "Nothing published in this window."],
+  ["ok", "Full content", ""],
+  ["fetching_original", "Already fetching original content", ""],
+  ["disabled", "Disabled in Miniflux", ""],
+];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = (n) => Number(n || 0).toLocaleString();
+const ago = (iso) => {
+  if (!iso) return "";
+  const d = Math.round((Date.now() - new Date(iso)) / 86400000);
+  return d < 1 ? "today" : d + "d ago";
+};
+
+function item(f) {
+  const bits = [];
+  if (f.category) bits.push(esc(f.category));
+  if (f.entries) {
+    bits.push(`${num(f.entries)} entr${f.entries === 1 ? "y" : "ies"}`);
+    bits.push(`~${num(f.median_chars)} chars each`);
+    bits.push(`${f.median_links ?? 0} link${f.median_links === 1 ? "" : "s"} per entry`);
+    bits.push(`last ${ago(f.last_entry_at)}`);
+  }
+  const title = esc(f.title || f.feed_url || "Feed " + f.id);
+  return `<li>${f.site_url ? `<a class="title" href="${esc(f.site_url)}" target="_blank" rel="noopener noreferrer">${title}</a>`
+                           : `<span class="title">${title}</span>`}
+    <div class="meta">${bits.map((b) => `<span>${b}</span>`).join("")}</div></li>`;
+}
+
+async function load() {
+  const out = document.getElementById("out");
+  let feeds;
+  try {
+    const resp = await fetch("api/feeds?days=" + document.getElementById("days").value);
+    if (!resp.ok) throw new Error(resp.status);
+    feeds = await resp.json();
+  } catch {
+    out.innerHTML = '<p class="note">Couldn’t load feeds. Try again in a moment.</p>';
+    return;
+  }
+  out.innerHTML = GROUPS.map(([key, heading, help]) => {
+    const rows = feeds.filter((f) => f.status === key);
+    if (!rows.length) return "";
+    return `<h2>${heading} (${rows.length})</h2>${help ? `<p>${help}</p>` : ""}<ol>${rows.map(item).join("")}</ol>`;
+  }).join("") || '<p class="note">No feeds yet. They appear after the first sweep.</p>';
+}
+
+document.getElementById("days").addEventListener("change", load);
+load();
+</script>
+</body>
+</html>

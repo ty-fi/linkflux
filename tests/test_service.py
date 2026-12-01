@@ -294,8 +294,79 @@ def test_webhook_and_api(settings):
         assert client.get("/api/links", params={"sort": "recent", "days": 0}).status_code == 200
         assert client.get("/api/stats").json()["retention_days"] == 30
         assert "linkflux" in client.get("/").text
+        assert "Feeds" in client.get("/feeds").text
+        feeds = client.get("/api/feeds").json()
+        assert feeds == []  # webhook feed had no category, so it isn't in the feeds table
 
 
 def test_webhook_disabled_without_secret(settings):
     with TestClient(create_app(Settings(database_url=DATABASE_URL))) as client:
         assert client.post("/webhook", content=b"{}").status_code == 404
+
+
+async def test_feed_boilerplate_is_hidden_but_real_repeats_count(pool, settings):
+    footer = '<p>Support us: <a href="https://patreon.example/me">Patreon</a></p>'
+    for i in (1, 2, 3):
+        cites = f'<p>Today {i}, see <a href="https://story.example/">the story</a> again.</p>'
+        await ingest_entry(pool, settings, entry(i, 1, cites + footer), FEED_A)
+    await ingest_entry(pool, settings, entry(9, 2, footer, url="https://blog-b.example/p"), FEED_B)
+    assert await db.refresh_feed_signals(pool) == 3  # only feed A's three footer mentions
+    rows = await db.top_links(pool, days=0)
+    # Feed A's repeated footer no longer counts; feed B's single citation of it still does.
+    assert [(r["url"], r["feeds"], r["mentions"]) for r in rows] == [
+        ("https://story.example/", 1, 3), ("https://patreon.example/me", 1, 1)]
+    detail = await db.link_detail(pool, rows[1]["id"])
+    assert [m["feed_title"] for m in detail["mentions"]] == ["Blog B"]
+    assert await db.refresh_feed_signals(pool) == 0  # idempotent
+
+
+async def test_home_host_catches_feeds_whose_site_url_points_elsewhere(pool, settings):
+    proxied = {"id": 4, "title": "Mag", "site_url": "https://old-mag.example/"}
+    hn = {"id": 3, "title": "Hacker News", "site_url": "https://news.ycombinator.com/"}
+    await db.upsert_feeds(pool, [proxied, hn])  # as the sweep's /v1/feeds refresh does
+    for i in range(1, 6):
+        body = f'<p><a href="https://mag.example/subscribe">Subscribe</a> or read <a href="https://news{i}.example/">news</a></p>'
+        await ingest_entry(pool, settings, entry(i, 4, body, url=f"https://mag.example/2026/{i}"), proxied)
+    for i in range(10, 16):
+        await ingest_entry(pool, settings, entry(i, 3, "", url=f"https://site{i}.example/post"), hn)
+    await db.refresh_feed_signals(pool)
+    rows = await db.top_links(pool, days=0, feed_id=4)
+    assert sorted(r["domain"] for r in rows) == [f"news{i}.example" for i in range(1, 6)]
+    assert len(await db.top_links(pool, days=0, feed_id=3)) == 6  # aggregator: entries on many hosts
+    coverage = {f["id"]: f for f in await db.feed_coverage(pool)}
+    assert coverage[4]["home_host"] == "mag.example" and coverage[3]["home_host"] is None
+
+    keep_self = Settings(database_url=DATABASE_URL, exclude_self_links=False)
+    await db.refresh_feed_signals(pool, exclude_self=keep_self.exclude_self_links)
+    assert any(r["domain"] == "mag.example" for r in await db.top_links(pool, days=0, feed_id=4))
+
+
+async def test_feed_coverage_flags_summary_feeds(pool, settings):
+    teaser = {"id": 5, "title": "Teasers", "site_url": "https://teaser.example/", "crawler": False,
+              "category": {"id": 1, "title": "News"}}
+    full = {"id": 6, "title": "Full", "site_url": "https://full.example/", "crawler": False,
+            "category": {"id": 1, "title": "News"}}
+    crawled = {"id": 7, "title": "Crawled", "site_url": "https://crawled.example/", "crawler": True}
+    silent = {"id": 8, "title": "Silent", "site_url": "https://silent.example/"}
+    await db.upsert_feeds(pool, [teaser, full, crawled, silent])
+    for i in (1, 2):
+        await ingest_entry(pool, settings, entry(i, 5, "<p>Short summary…</p>", url="https://teaser.example/p"), teaser)
+        long = "<p>" + "word " * 400 + '<a href="https://cited.example/">cited</a></p>'
+        await ingest_entry(pool, settings, entry(10 + i, 6, long, url="https://full.example/p"), full)
+        await ingest_entry(pool, settings, entry(20 + i, 7, "<p>short</p>", url="https://crawled.example/p"), crawled)
+    await ingest_entry(pool, settings, entry(30, 6, "<p>old</p>", published=days_ago(45)), full)  # outside retention
+    coverage = await db.feed_coverage(pool)
+    by_title = {f["title"]: f for f in coverage}
+    assert {t: f["status"] for t, f in by_title.items()} == {
+        "Teasers": "needs_original_content", "Full": "ok", "Crawled": "fetching_original", "Silent": "quiet"}
+    assert coverage[0]["title"] == "Teasers"  # recommendations first
+    assert by_title["Teasers"]["entries"] == 2 and by_title["Teasers"]["entries_with_links"] == 0
+    assert by_title["Full"]["entries"] == 2 and by_title["Full"]["median_links"] == 1
+    assert by_title["Full"]["median_chars"] > 1000
+
+    # Webhook feed objects lack the crawler flag; it must not be wiped.
+    await db.upsert_feeds(pool, [{"id": 7, "title": "Crawled", "site_url": "https://crawled.example/"}])
+    assert {f["title"]: f for f in await db.feed_coverage(pool)}["Crawled"]["crawler"] is True
+
+    assert await db.prune_expired(pool, 1) == {"mentions": 2, "links": 1}
+    assert {f["title"]: f["status"] for f in await db.feed_coverage(pool, days=0)}["Teasers"] == "quiet"

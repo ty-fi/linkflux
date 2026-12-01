@@ -109,7 +109,7 @@ def test_entry_url_link_for_aggregator_feeds():
     ("https://link.amazon/xyz", True),
     ("https://bestbuy.com/site/x.p", True),
     ("https://go.skimresources.com/?id=1&url=x", True),
-    ("https://click.linksynergy.com/deeplink?id=1", True),
+    ("https://linksynergy.com/deeplink?id=1", True),
     ("https://aws.amazon.com/blogs/aws/new-thing", False),
     ("https://corporate.walmart.com/news/2026/x", False),
     ("https://aboutamazon.com/news", False),
@@ -123,3 +123,37 @@ def test_extract_links_drops_retailers():
     html = '<a href="https://www.amazon.com/dp/B1?tag=aff-20">Buy</a> <a href="https://aws.amazon.com/x">AWS</a>'
     assert [l.url for l in extract_links(html)] == ["https://aws.amazon.com/x"]
     assert len(extract_links(html, block_retailers=False)) == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://click.nl.npr.org/?qs=abc",
+        "https://email.news-alerts.ft.com/c/123",
+        "https://us.list-manage.com/track/click?u=1&id=2",
+        "https://poetryfoundation.us12.list-manage.com/track/click?u=1",
+        "https://mailchi.mp/org/campaign",
+        "https://substack.com/redirect/249b0132?j=token",
+        "https://go.shopmy.us/p-123",
+        "https://on.ltk.com/x",
+        "https://etsy.com/listing/1",
+    ],
+)
+def test_trackers_and_affiliates_are_noise(url):
+    assert is_noise(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://email.com/", "https://link.springer.com/article/1", "https://substack.com/@writer",
+     "https://open.substack.com/pub/x/p/y", "https://clicks.example/"],
+)
+def test_tracker_rules_spare_real_pages(url):
+    assert not is_noise(url)
+
+
+def test_text_length():
+    from linkflux.extract import text_length
+
+    assert text_length("<p>Hello <b>world</b></p>") == 11
+    assert text_length("") == 0 and text_length(None) == 0

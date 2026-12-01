@@ -11,7 +11,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from . import db
 from .config import Settings
-from .extract import entry_url_link, extract_links, host_of, is_noise
+from .extract import entry_url_link, extract_links, host_of, is_noise, text_length
 from .miniflux import MinifluxClient
 
 log = logging.getLogger("linkflux")
@@ -74,14 +74,25 @@ async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dic
         if own is not None and own.url not in {link.url for link in links}:
             links.insert(0, own)
     published_at = _parse_time(entry.get("published_at") or entry.get("created_at"))
-    if settings.retention_days > 0 and published_at < datetime.now(timezone.utc) - timedelta(days=settings.retention_days):
+    expired = (settings.retention_days > 0
+               and published_at < datetime.now(timezone.utc) - timedelta(days=settings.retention_days))
+    if expired:
         links = []  # older than the retention window: store nothing (and clear anything stored before)
     if feed.get("id") and feed.get("category"):
         await db.upsert_feeds(pool, [feed])
+    entry_id = int(entry["id"])
+    feed_id = int(entry.get("feed_id") or feed.get("id") or 0)
+    if expired:
+        await db.forget_entry(pool, entry_id)
+    else:
+        await db.record_entry(
+            pool, entry_id=entry_id, feed_id=feed_id, entry_host=host_of(entry_url),
+            content_chars=text_length(entry.get("content")), links=len(links), published_at=published_at,
+        )
     await db.replace_entry_links(
         pool,
-        entry_id=int(entry["id"]),
-        feed_id=int(entry.get("feed_id") or feed.get("id") or 0),
+        entry_id=entry_id,
+        feed_id=feed_id,
         feed_title=feed.get("title") or "",
         entry_title=entry.get("title") or "",
         entry_url=entry_url,
@@ -91,14 +102,24 @@ async def ingest_entry(pool: AsyncConnectionPool, settings: Settings, entry: dic
     return len(links)
 
 
-async def ingest_entries(pool: AsyncConnectionPool, settings: Settings, pairs: list[tuple[dict, dict | None]]) -> int:
+async def ingest_entries(
+    pool: AsyncConnectionPool, settings: Settings, pairs: list[tuple[dict, dict | None]], *, refresh: bool = True
+) -> int:
     total = 0
     for entry, feed in pairs:
         try:
             total += await ingest_entry(pool, settings, entry, feed)
         except Exception:
             log.exception("failed to ingest entry %s", entry.get("id"))
+    if refresh and pairs:
+        await refresh_signals(pool, settings)
     return total
+
+
+async def refresh_signals(pool: AsyncConnectionPool, settings: Settings) -> None:
+    changed = await db.refresh_feed_signals(pool, exclude_self=settings.exclude_self_links)
+    if changed:
+        log.info("feed signals refreshed: %s mentions changed visibility", changed)
 
 
 async def sweep(pool: AsyncConnectionPool, client: MinifluxClient, settings: Settings) -> dict:
@@ -115,10 +136,12 @@ async def sweep(pool: AsyncConnectionPool, client: MinifluxClient, settings: Set
         entries = await client.entries_after(cursor, settings.sweep_batch_size, published_after)
         if not entries:
             break
-        links_stored += await ingest_entries(pool, settings, [(e, e.get("feed")) for e in entries])
+        links_stored += await ingest_entries(pool, settings, [(e, e.get("feed")) for e in entries], refresh=False)
         entries_seen += len(entries)
         cursor = max(int(e["id"]) for e in entries)
         await db.set_state(pool, CURSOR_KEY, str(cursor))
+    if entries_seen:
+        await refresh_signals(pool, settings)
     await db.set_state(pool, "last_sweep_at", db.utcnow_iso())
     result = {"entries": entries_seen, "links": links_stored, "cursor": cursor}
     log.info("sweep complete: %s", result)
@@ -132,6 +155,7 @@ async def prune_forever(pool: AsyncConnectionPool, settings: Settings) -> None:
             result = await db.prune_expired(pool, settings.retention_days)
             if result["mentions"] or result["links"]:
                 log.info("pruned past %s-day retention: %s", settings.retention_days, result)
+                await refresh_signals(pool, settings)
         except asyncio.CancelledError:
             raise
         except Exception:

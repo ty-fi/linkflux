@@ -26,11 +26,22 @@ DEFAULT_BLOCKED_DOMAINS = frozenset(
         "feeds.feedblitz.com", "pixel.wp.com", "stats.wordpress.com", "i0.wp.com",
         "i1.wp.com", "i2.wp.com", "gravatar.com", "doubleclick.net", "addtoany.com",
         "share.flipboard.com", "feedly.com", "add.my.yahoo.com", "fusion.google.com",
+        # Email click-trackers and newsletter plumbing: every URL carries a per-recipient token, so
+        # they never match across feeds and only hide the real target.
+        "list-manage.com", "mailchi.mp", "campaign-archive.com", "sendgrid.net", "mandrillapp.com",
+        "hubspotlinks.com", "mail.beehiiv.com",
     }
 )
 
+# First host labels used by email click-tracking subdomains (click.nl.npr.org, email.news-alerts.ft.com).
+# Only applied to hosts with at least three labels, so e.g. email.com itself is untouched.
+TRACKER_HOST_PREFIXES = ("click.", "clicks.", "email.", "trk.", "track.", "tracking.")
+
+# (host, path prefix) pairs for redirectors that wrap the real link.
+TRACKER_PATTERNS = (("substack.com", "/redirect/"),)
+
 # Bump when the built-in filters change, so existing installs purge and re-extract automatically.
-FILTER_VERSION = 3
+FILTER_VERSION = 4
 
 # Online stores, matched on the exact host so e.g. aws.amazon.com or corporate.walmart.com still count.
 RETAILER_HOSTS = frozenset(
@@ -44,6 +55,7 @@ RETAILER_HOSTS = frozenset(
         "officedepot.com", "rei.com", "dickssportinggoods.com", "chewy.com", "zappos.com",
         "aliexpress.com", "temu.com", "shein.com", "adorama.com", "microcenter.com",
         "gamestop.com", "qvc.com", "woot.com", "meh.com", "crutchfield.com", "sweetwater.com",
+        "etsy.com",
     }
 )
 
@@ -55,7 +67,7 @@ AFFILIATE_DOMAINS = frozenset(
         "awin1.com", "pjtra.com", "pntra.com", "pjatr.com", "gopjn.com", "sjv.io", "pxf.io",
         "ojrq.net", "evyy.net", "avantlink.com", "howl.me", "geni.us", "fave.co", "shop-links.co",
         "go2cloud.org", "rstyle.me", "shopstyle.it", "ltk.app", "liketk.it", "linkby.com",
-        "sovrn.co", "narrativ.com", "bam-x.com", "zlnk.co",
+        "sovrn.co", "narrativ.com", "bam-x.com", "zlnk.co", "shopmy.us", "ltk.com",
     }
 )
 
@@ -181,11 +193,13 @@ def is_noise(url: str, blocked_domains=(), block_retailers: bool = True) -> bool
         host = host[4:]
     if _matches_domain(host, DEFAULT_BLOCKED_DOMAINS) or _matches_domain(host, blocked_domains):
         return True
+    if host.count(".") >= 2 and host.startswith(TRACKER_HOST_PREFIXES):
+        return True
     if block_retailers and (host in RETAILER_HOSTS or _matches_domain(host, AFFILIATE_DOMAINS)):
         return True
     path = parts.path
     path_lower = path.lower()
-    for share_host, prefix in SHARE_PATTERNS:
+    for share_host, prefix in SHARE_PATTERNS + TRACKER_PATTERNS:
         if (host == share_host or host.endswith("." + share_host)) and path_lower.startswith(prefix.lower()):
             return True
     return path_lower.endswith(MEDIA_EXTENSIONS)
@@ -248,3 +262,11 @@ def extract_links(
             continue
         found[url] = Link(url=url, domain=domain, anchor_text=anchor, context=_context_for(node))
     return list(found.values())
+
+
+def text_length(html: str | None) -> int:
+    """Characters of visible text in an entry, for spotting feeds that only ship summaries."""
+    if not html or not html.strip():
+        return 0
+    body = LexborHTMLParser(html).body
+    return len(squash(body.text(separator=" "))) if body is not None else 0
