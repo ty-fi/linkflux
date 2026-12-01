@@ -145,7 +145,7 @@ function row(r) {
         <div class="meta">
           <span><span class="sources" title="${esc(feeds.join(", "))}">${esc(feeds.slice(0, 2).join(", "))}</span>${more}<button
             class="dots" type="button" aria-expanded="false" aria-label="Show sources" title="Show sources">…</button></span>
-          <span class="where"><a class="dom" href="?domain=${encodeURIComponent(r.domain)}" data-domain="${esc(r.domain)}">${esc(r.domain)}</a><span>${ago(r.last_seen)}</span></span>
+          <span class="where"><a class="dom" href="?domain=${encodeURIComponent(r.domain)}" data-domain="${esc(r.domain)}">${esc(r.domain)}</a><span>${r.mentions} mention${r.mentions === 1 ? "" : "s"}</span><span>${ago(r.last_seen)}</span></span>
         </div>
       </div>
       ${r.image_url ? `<a class="thumb" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><img
